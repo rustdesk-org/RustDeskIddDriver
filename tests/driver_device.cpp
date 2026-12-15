@@ -209,6 +209,12 @@ void CheckGpuChangeDuringQuery() {
             std::remove_pointer_t<decltype(input.pTargetModes)> target{};
             input = {{}, 1, &target};
             assert(NT_SUCCESS(query(m.handle, &input, &out)) && out.TargetModeBufferOutputCount == 1);
+#if IDDCX_VERSION_MINOR >= 10
+            if constexpr (std::is_same_v<decltype(target), IDDCX_TARGET_MODE2>) {
+                assert(!m.profile->Hdr());
+                assert(target.BitsPerComponent.Rgb == (IDDCX_BITS_PER_COMPONENT_8 | IDDCX_BITS_PER_COMPONENT_10));
+            }
+#endif
             const auto expected = m.profile->DescribeMode({1280,720,50,1});
             assert(SignalKey(target.TargetVideoSignalInfo.targetVideoSignalInfo) == SignalKey(expected.MonitorVideoSignalInfo));
         };

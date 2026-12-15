@@ -17,10 +17,8 @@ template<class T> void TargetMode(T& out, const CtlDisplayMode& m, const Profile
 }
 
 #if IDDCX_VERSION_MINOR >= 10
-IDDCX_BITS_PER_COMPONENT ColorDepth(const Profile& p)
-{
-    return p.Hdr() ? IDDCX_BITS_PER_COMPONENT_8 | IDDCX_BITS_PER_COMPONENT_10 : IDDCX_BITS_PER_COMPONENT_8;
-}
+// SDR WCG also uses deep color. The EDID independently controls HDR support.
+constexpr auto AdvancedColorRgbDepths = IDDCX_BITS_PER_COMPONENT_8 | IDDCX_BITS_PER_COMPONENT_10;
 
 void MonitorMode(IDDCX_MONITOR_MODE2& out, const CtlDisplayMode& m, const Profile& p)
 {
@@ -29,7 +27,7 @@ void MonitorMode(IDDCX_MONITOR_MODE2& out, const CtlDisplayMode& m, const Profil
     out.Size = sizeof(out);
     out.Origin = base.Origin;
     out.MonitorVideoSignalInfo = base.MonitorVideoSignalInfo;
-    out.BitsPerComponent.Rgb = ColorDepth(p);
+    out.BitsPerComponent.Rgb = AdvancedColorRgbDepths;
 }
 
 template<> void TargetMode(IDDCX_TARGET_MODE2& out, const CtlDisplayMode& m, const Profile& p)
@@ -37,7 +35,7 @@ template<> void TargetMode(IDDCX_TARGET_MODE2& out, const CtlDisplayMode& m, con
     out = {};
     out.Size = sizeof(out);
     out.TargetVideoSignalInfo.targetVideoSignalInfo = Timing(m, false, p);
-    out.BitsPerComponent.Rgb = ColorDepth(p);
+    out.BitsPerComponent.Rgb = AdvancedColorRgbDepths;
 }
 #endif
 

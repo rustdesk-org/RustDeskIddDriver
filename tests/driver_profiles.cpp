@@ -10,13 +10,10 @@
 
 using namespace display;
 void CheckDriverDevice();
-
 static const GUID ScreenId = {0xc26c0a51, 0xa356, 0x4d96, {0xac, 0xd5, 0xdd, 0x62, 0x4a, 0x0a, 0x2b, 0xe9}};
-
-static std::vector<BYTE> Packet(UINT flags, const Modes& modes) {
-    return profiles::Packet({{IDD_PROFILE_VERSION, 0, ScreenId, flags}, modes});
+static std::vector<BYTE> Packet(UINT flags, const Modes& modes, UINT connector = 0) {
+    return profiles::Packet({{IDD_PROFILE_VERSION, connector, ScreenId, flags}, modes});
 }
-
 static NTSTATUS Decode(const std::vector<BYTE>& data, Profile& out) {
     return DecodeProfile(*reinterpret_cast<const CtlDisplayProfile*>(data.data()), data.size(), out);
 }
@@ -66,6 +63,9 @@ static void CheckProfiles() {
     assert(Decode(data, second) == STATUS_INVALID_PARAMETER);
     assert(Decode(Packet(IDD_PROFILE_ENABLED, {{1, 1, 1, 0}}), second) == STATUS_INVALID_PARAMETER);
     assert(Decode(Packet(IDD_PROFILE_ENABLED, {{1, 1, 1, 1}, {1, 1, 2, 2}}), second) == STATUS_INVALID_PARAMETER);
+    constexpr UINT ExpectedConnectors = 4;
+    assert(NT_SUCCESS(Decode(Packet(IDD_PROFILE_ENABLED, modes, ExpectedConnectors - 1), second)));
+    assert(Decode(Packet(IDD_PROFILE_ENABLED, modes, ExpectedConnectors), second) == STATUS_INVALID_PARAMETER);
     assert(NT_SUCCESS(Decode(Packet(0, {}), second)));
 }
 

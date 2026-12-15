@@ -20,7 +20,7 @@ If all are going right, you can see RustDeskIddDriver in your device manager.
 
 ## Display profiles
 
-Create a profile once per monitor. Keep its generated `id` to reuse the Windows monitor identity after a disconnect. Connector numbers run from 0 to 9. Creating and validating a file work offline. To apply it, the installed driver and its software device must be active. When the interactive app creates a device with `c`, leave that window open and run the following commands in a second elevated terminal.
+Create a profile once per monitor. Keep its generated `id` to reuse the Windows monitor identity after a disconnect. Connector numbers run from 0 to 3. If an older profile uses a higher number, assign it an unused connector in this range before applying it. Creating and validating a file work offline. To apply it, the installed driver and its software device must be active. When the interactive app creates a device with `c`, leave that window open and run the following commands in a second elevated terminal.
 
 ```powershell
 .\RustDeskIddApp.exe profile init gaming.profile 0

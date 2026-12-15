@@ -1,6 +1,6 @@
 # RustDesk indirect display driver
 
-RustDeskIddDriver creates up to ten virtual monitors per adapter on Windows. Each connector can have its own persistent identity, preferred mode, rational refresh rates, generated EDID, HDR setting and hardware cursor setting. The controller can also suggest a render GPU for the adapter. [Controller commands](RustDeskIddApp/README.md) · [Control interface](RustDeskIddDriver/DisplayProfile.h)
+RustDeskIddDriver creates up to four virtual monitors per adapter on Windows. Each connector can have its own persistent identity, preferred mode, rational refresh rates, generated EDID, HDR setting and hardware cursor setting. The controller can also suggest a render GPU for the adapter. [Controller commands](RustDeskIddApp/README.md) · [Control interface](RustDeskIddDriver/DisplayProfile.h)
 
 Use the controller shipped with this driver. If your controller used `MonitorPlugIn`, `MonitorPlugOut`, `MonitorModesUpdate`, or the pre-release `IOCTL_CHANGER_IDD_*` requests from `Public.h`, send the profile IOCTLs in `DisplayProfile.h` directly. The sample's `PlugInProfile` creates a profile under `%LOCALAPPDATA%\RustDeskIddApp` when needed and prints its path. `UpdateProfileModes` reads modes from standard input.
 

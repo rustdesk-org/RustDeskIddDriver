@@ -60,8 +60,17 @@
     <ClInclude Include="Driver.h" />
     <ClInclude Include="Trace.h" />
   </ItemGroup>
+  <PropertyGroup>
+    <!-- Share the WDK hour.minute.second.millisecond version between StampInf and RC. -->
+    <IddDriverVersion Condition="'$(IddDriverVersion)' == ''">$([System.Version]::Parse($([System.DateTime]::Now.ToString('H.m.s.fff'))))</IddDriverVersion>
+  </PropertyGroup>
   <ItemGroup>
-    <Inf Include="RustDeskIddDriver.inf" />
+    <Inf Include="RustDeskIddDriver.inf">
+      <TimeStamp>$(IddDriverVersion)</TimeStamp>
+    </Inf>
+    <ResourceCompile Include="RustDeskIddDriver.rc">
+      <PreprocessorDefinitions>VER_PRODUCTVERSION=$(IddDriverVersion.Replace('.', ','));VER_PRODUCTVERSION_STR=\"$(IddDriverVersion)\";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{2D54CB75-8B17-4F11-97DC-847B0244CD46}</ProjectGuid>

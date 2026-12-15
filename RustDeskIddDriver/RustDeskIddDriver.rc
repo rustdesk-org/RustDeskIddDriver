@@ -1,9 +1,22 @@
 #include <windows.h>
-#include <ntverp.h>
 
+#if !defined(VER_PRODUCTVERSION) || !defined(VER_PRODUCTVERSION_STR)
+#error Missing driver version from the project
+#endif
+
+#define VER_FILEFLAGSMASK           VS_FFI_FILEFLAGSMASK
+#ifdef _DEBUG
+#define VER_FILEFLAGS               VS_FF_DEBUG
+#else
+#define VER_FILEFLAGS               0
+#endif
+#define VER_FILEOS                  VOS_NT_WINDOWS32
 #define VER_FILETYPE                VFT_DLL
 #define VER_FILESUBTYPE             VFT_UNKNOWN
-#define VER_FILEDESCRIPTION_STR     "UMDF Indirect Display Driver Sample"
+#define VER_COMPANYNAME_STR         "RustDesk"
+#define VER_PRODUCTNAME_STR         "RustDesk Indirect Display Driver"
+#define VER_FILEDESCRIPTION_STR     VER_PRODUCTNAME_STR
+#define VER_LEGALCOPYRIGHT_STR      "Portions Copyright (c) Microsoft Corporation"
 #define VER_INTERNALNAME_STR        "RustDeskIddDriver"
 #define VER_ORIGINALFILENAME_STR    "RustDeskIddDriver.dll"
 

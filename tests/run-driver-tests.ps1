@@ -28,7 +28,8 @@ try {
         "$project/../RustDeskIddApp/ProfileFile.cpp" `
         "$project/MonitorProfile.cpp" "$project/GeneratedEdid.cpp" "$project/ColorState.cpp" `
         "$project/CursorState.cpp" "$project/AdvancedColor.cpp" "$project/DisplayModes.cpp" @traced `
-        /link /OPT:REF uuid.lib advapi32.lib avrt.lib dxgi.lib d3d11.lib /OUT:driver_profiles.exe
+        "$PSScriptRoot/controller_creation.c" `
+        /link /OPT:REF uuid.lib advapi32.lib avrt.lib dxgi.lib d3d11.lib newdev.lib /OUT:driver_profiles.exe
     if ($LASTEXITCODE) { throw "Compiling driver tests failed ($LASTEXITCODE)" }
     if ($BuildOnly) { return }
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $build 'driver_profiles.exe'))

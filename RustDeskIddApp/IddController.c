@@ -151,6 +151,8 @@ static VOID WINAPI CreationCallback(HSWDEVICE handle, HRESULT result, PVOID cont
 {
     UNREFERENCED_PARAMETER(handle);
     DeviceCreation* creation = (DeviceCreation*)context;
+    // Only a callback that actually starts needs a reference past the caller's wait.
+    InterlockedIncrement(&creation->references);
     if (SUCCEEDED(result)) {
         if (!id || !*id || wcsnlen_s(id, MAX_DEVICE_ID_LEN) >= MAX_DEVICE_ID_LEN)
             result = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
@@ -172,13 +174,8 @@ static HRESULT CreateSoftwareDevice(SoftwareDevice* device, DeviceCreation* crea
     info.pszDeviceDescription = L"RustDesk Idd Driver";
     info.CapabilityFlags = SWDeviceCapabilitiesRemovable | SWDeviceCapabilitiesSilentInstall | SWDeviceCapabilitiesDriverRequired;
 
-    // The callback can outlive the caller's wait. Each owns one reference.
-    InterlockedIncrement(&creation->references);
     HRESULT hr = SwDeviceCreate(name, L"HTREE\\ROOT\\0", &info, 0, NULL, CreationCallback, creation, &device->handle);
-    if (FAILED(hr)) {
-        ReleaseCreation(creation);
-        return hr;
-    }
+    if (FAILED(hr)) return hr;
     static const DWORD creationTimeoutMs = 10000;
     DWORD wait = WaitForSingleObject(creation->ready, creationTimeoutMs);
     if (wait != WAIT_OBJECT_0) return HRESULT_FROM_WIN32(wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError());
@@ -207,15 +204,16 @@ BOOL DeviceCreateWithLifetime(const SW_DEVICE_LIFETIME* lifetime, SoftwareDevice
     creation->references = 1;
     SoftwareDevice opened = {0};
     HRESULT hr = CreateSoftwareDevice(&opened, creation);
-    ReleaseCreation(creation);
     if (SUCCEEDED(hr) && lifetime) hr = SwDeviceSetLifetime(opened.handle, *lifetime);
     if (SUCCEEDED(hr)) {
         *device = opened;
-        return TRUE;
+    } else {
+        SetLastMsg("Open software device or set its lifetime failed (HRESULT 0x%08lx)", hr);
+        // Keep the context alive until SwDeviceClose prevents any new callback.
+        if (opened.handle) SwDeviceClose(opened.handle);
     }
-    SetLastMsg("Open software device or set its lifetime failed (HRESULT 0x%08lx)", hr);
-    if (opened.handle) SwDeviceClose(opened.handle);
-    return FALSE;
+    ReleaseCreation(creation);
+    return SUCCEEDED(hr);
 }
 
 BOOL DeviceClose(SoftwareDevice* device)

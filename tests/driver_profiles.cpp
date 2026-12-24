@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <sstream>
 #include <stdexcept>
-
+extern "C" void CheckControllerCreation();
 using namespace display;
 void CheckDriverDevice();
 static const GUID ScreenId = {0xc26c0a51, 0xa356, 0x4d96, {0xac, 0xd5, 0xdd, 0x62, 0x4a, 0x0a, 0x2b, 0xe9}};
@@ -291,7 +291,7 @@ static void CheckHdrMetadata() {
 
 int main() {
     for (auto check : {CheckProfiles, CheckInteractiveModes, CheckAdapterRetry, CheckPreferredEdid,
-                       CheckRenderLimits, CheckCursorSetup, CheckCursor,
+                       CheckControllerCreation, CheckRenderLimits, CheckCursorSetup, CheckCursor,
 #if IDDCX_VERSION_MINOR >= 10
                        CheckVersionGate, CheckHdrMetadata,
 #endif

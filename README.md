@@ -27,6 +27,12 @@ For manual testing, install the package and create a profile on a free connector
 - On a supported Windows 11 system, apply `hdr=1`, enable **Use HDR** on the virtual monitor and display HDR content there. Use `color --profile PROFILE` to verify that Windows reports HDR10 output and 10-bit RGB. Turn HDR off and verify that the output returns to SDR.
 - With `cursor=1`, move the pointer over the virtual monitor and query `cursor --profile PROFILE`. Check that its position changes. In a capture client that supports hardware cursors, verify that exactly one pointer appears with both `cursor=1` and `cursor=0`.
 
+Before signing, run these additional checks on an isolated Windows test machine with the candidate driver installed.
+
+- **Device removal.** Repeatedly remove and recreate the software adapter while Windows assigns or releases a swap chain. Trace calls to `WdfWorkItemEnqueue` during teardown. Verify that no worker queues work after cleanup of `modeWork` begins and that the driver host remains responsive.
+- **Mode list replacement.** On a capable GPU, apply an SDR profile with only `1920x1080@60000/1001`. Append `2560x1440@144` and reapply it with the same monitor ID. The EDID bytes stay the same. Check that `modes PROFILE` now includes 2560×1440 at 144 Hz and that Windows can select it. For ordinary resolution switches, select an existing Windows mode and verify that the connector's `Arrival` stays unchanged.
+- **HDR metadata.** During a wire-format change, trace swap-chain assignments, format commits and HDR10 frame metadata. If the same chain receives `UNCHANGED` immediately after the commit, check that the first available frame reports the previous effective metadata. Record whether this sequence occurred.
+
 Windows supplies the driver swap-chain surface on the assigned render adapter. Capture and encoding run in the streaming application. It must support HDR capture, color conversion and a 10-bit stream for HDR playback. It can read per-monitor color metadata and cursor updates through the [display profile interface](RustDeskIddDriver/DisplayProfile.h).
 
 Adapted from Microsoft's [Indirect Display Driver Sample](https://github.com/microsoft/Windows-driver-samples/tree/main/video/IndirectDisplay).

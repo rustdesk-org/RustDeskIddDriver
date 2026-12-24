@@ -156,11 +156,6 @@ public:
     NTSTATUS RefreshTargets(RenderChange change) { return SetTargets(&change); }
     bool ObserveRenderLevel(D3D_FEATURE_LEVEL level, LUID adapter = {});
     void ReleaseRenderAssignment();
-    void RetainRenderPreference(LUID previous) {
-        std::lock_guard<std::mutex> guard(renderLock);
-        RememberAdapter(previous);
-    }
-    bool PrepareRenderLimit(UINT limit);
     bool PendingRenderChange(RenderChange& change) const;
     bool BeginWithdrawal(RenderChange change);
     void CancelWithdrawal();
@@ -168,7 +163,7 @@ public:
         std::lock_guard<std::mutex> guard(renderLock);
         return {targets, renderLimit ? renderLimit : publishedLimit};
     }
-    UINT AssignedLimit() const;
+    UINT AssignedLimit() const; // Actual adapter capacity before applying a pending preference.
     ReplacementTargets PrepareReplacement(TargetModes modes, LUID preferred) const;
     const TargetModes& RequestedTargets() const { return requested; }
 
@@ -180,6 +175,7 @@ public:
         return targets;
     }
 private:
+    friend struct RenderPreference;
     void SetQueryTargets(const std::shared_ptr<const Modes>& modes) {
         std::lock_guard<std::mutex> guard(renderLock);
         targets = modes;
@@ -190,6 +186,7 @@ private:
     NTSTATUS SetTargets(const RenderChange* pending = nullptr);
     NTSTATUS CommitTargets(RenderChange change);
     void RememberAdapter(LUID adapter);
+    UINT EffectiveAdapterLimit() const;
     bool ChangeLimit(UINT limit);
     const WDFWORKITEM modeWork;
     mutable std::mutex renderLock;

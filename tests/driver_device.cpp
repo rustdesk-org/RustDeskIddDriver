@@ -1,11 +1,11 @@
-#include "../RustDeskIddDriver/Driver.h"
+#include "driver_framework.h"
 #include "../RustDeskIddApp/AdapterInstances.h"
 #include "../RustDeskIddApp/ProfileFile.h"
 #include <cassert>
 #include <type_traits>
-#include <utility>
 
 using namespace display;
+using namespace display::test;
 
 PFN_IDD_CX IddFunctions[IddFunctionTableNumEntries]{};
 decltype(IddDriverGlobals) IddDriverGlobals{};
@@ -17,115 +17,102 @@ ULONG IddFunctionCount{}, IddStructureCount{}, WdfStructureCount{};
 WDF_STRUCT_INFO IddStructures{}, WdfStructures{};
 
 namespace {
-// Use the production IOCTL dispatcher and replace only the WDF/IddCx callbacks.
-struct Framework {
-    AdapterContext adapter{TRUE, STATUS_SUCCESS};
-    DeviceContext deviceContext{};
-    MonitorContext monitor{}, secondMonitor{};
-    DescriptorDirectory directory;
-    DriverContext driver{&directory};
-    WDF_DRIVER_GLOBALS globals{reinterpret_cast<WDFDRIVER>(&driver)};
-    WDFFUNC wdf[WdfFunctionTableNumEntries]{};
-    bool rejectArrival = false, preferredRemoved = false;
-    void (*onUpdate)(Monitor&) = nullptr;
-    UINT busyGpu = 0;
-    std::shared_ptr<const Modes> arrivalModes;
-    Framework();
-    ~Framework() {
-        assert(!monitor.instance && !secondMonitor.instance);
-        WdfDriverGlobals = nullptr;
-        WdfFunctions = nullptr;
-        IddDriverGlobals = nullptr;
-    }
-    static Framework& Get(PIDD_DRIVER_GLOBALS id) { return *reinterpret_cast<Framework*>(id); }
-    static void* FASTCALL Context(PWDF_DRIVER_GLOBALS, WDFOBJECT object, PCWDF_OBJECT_CONTEXT_TYPE_INFO) { return object; }
-    static void Delete(PWDF_DRIVER_GLOBALS, WDFOBJECT object) {
-        delete std::exchange(reinterpret_cast<MonitorContext*>(object)->instance, nullptr);
-    }
-    static NTSTATUS NTAPI Init(PIDD_DRIVER_GLOBALS id, const IDARG_IN_ADAPTER_INIT*, IDARG_OUT_ADAPTER_INIT* out) {
-        out->AdapterObject = reinterpret_cast<IDDCX_ADAPTER>(&Get(id).adapter);
-        return STATUS_SUCCESS;
-    }
-    static NTSTATUS NTAPI Create(PIDD_DRIVER_GLOBALS id, IDDCX_ADAPTER, const IDARG_IN_MONITORCREATE* in, IDARG_OUT_MONITORCREATE* out) {
-        auto& fx = Get(id);
-        MonitorContext* const monitors[] = {&fx.monitor, &fx.secondMonitor};
-        const UINT index = in->pMonitorInfo->ConnectorIndex;
-        assert(index < ARRAYSIZE(monitors) && !monitors[index]->instance);
-        out->MonitorObject = reinterpret_cast<IDDCX_MONITOR>(monitors[index]);
-        return STATUS_SUCCESS;
-    }
-    static NTSTATUS NTAPI Arrive(PIDD_DRIVER_GLOBALS id, IDDCX_MONITOR monitor, IDARG_OUT_MONITORARRIVAL* out) {
-        auto& fx = Get(id);
-        if (std::exchange(fx.rejectArrival, false)) return STATUS_UNSUCCESSFUL;
-        fx.arrivalModes = GetMonitor(monitor).Targets();
-        assert(!fx.arrivalModes->empty());
-        *out = {};
-        return STATUS_SUCCESS;
-    }
-    static NTSTATUS NTAPI Depart(PIDD_DRIVER_GLOBALS, IDDCX_MONITOR monitor) {
-        Delete(nullptr, reinterpret_cast<WDFOBJECT>(monitor));
-        return STATUS_SUCCESS;
-    }
-    template<class T> static NTSTATUS NTAPI Updated(PIDD_DRIVER_GLOBALS id, IDDCX_MONITOR monitor, const T*) {
-        if (auto action = std::exchange(Get(id).onUpdate, nullptr)) action(GetMonitor(monitor));
-        return STATUS_SUCCESS;
-    }
-};
+void CheckAutoGpu(bool wideOnly) {
+    Framework fx;
+    TestDevice device(fx, WideLimit);
+    const auto profile = WideProfile(0, wideOnly);
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    auto& monitor = *fx.monitor.instance;
+    monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    assert(NT_SUCCESS(device.SelectGpu({})));
+    assert(SameAdapter(fx.preferredGpu, {}) && monitor.QueryTargets().limit == WideLimit);
+    fx.DrainModeWork(device, 0);
+    assert(SameModes(*monitor.Targets(), monitor.profile->modes));
+    assert(!fx.automaticProbes);
 
-Framework::Framework() {
-    WdfDriverGlobals = &globals;
-    WdfFunctions = wdf;
-    IddDriverGlobals = reinterpret_cast<PIDD_DRIVER_GLOBALS>(this);
-    wdf[WdfObjectGetTypedContextWorkerTableIndex] = reinterpret_cast<WDFFUNC>(Context);
-    wdf[WdfObjectDeleteTableIndex] = reinterpret_cast<WDFFUNC>(Delete);
-    wdf[WdfWorkItemEnqueueTableIndex] = reinterpret_cast<WDFFUNC>(+[](PWDF_DRIVER_GLOBALS, WDFWORKITEM) {});
-    IddFunctions[IddCxAdapterInitAsyncTableIndex] = reinterpret_cast<PFN_IDD_CX>(Init);
-    IddFunctions[IddCxAdapterSetRenderAdapterTableIndex] = reinterpret_cast<PFN_IDD_CX>(
-        +[](PIDD_DRIVER_GLOBALS, IDDCX_ADAPTER, const IDARG_IN_ADAPTERSETRENDERADAPTER*) {});
-    IddFunctions[IddCxMonitorCreateTableIndex] = reinterpret_cast<PFN_IDD_CX>(Create);
-    IddFunctions[IddCxMonitorArrivalTableIndex] = reinterpret_cast<PFN_IDD_CX>(Arrive);
-    IddFunctions[IddCxMonitorDepartureTableIndex] = reinterpret_cast<PFN_IDD_CX>(Depart);
-    IddFunctions[IddCxMonitorUpdateModesTableIndex] = reinterpret_cast<PFN_IDD_CX>(Updated<IDARG_IN_UPDATEMODES>);
-#if IDDCX_VERSION_MINOR >= 10
-    IddFunctions[IddCxMonitorUpdateModes2TableIndex] = reinterpret_cast<PFN_IDD_CX>(Updated<IDARG_IN_UPDATEMODES2>);
-#endif
+    // Only an actual move to the smaller GPU should drop the wide mode.
+    monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_10_0, {CommonLimit});
+    fx.DrainModeWork(device, 1);
+    if (wideOnly) {
+        assert(!fx.monitor.instance);
+        return;
+    }
+    assert(monitor.Targets()->size() == 1 && monitor.Targets()->front().Width == profile.modes[1].Width);
+    assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
 }
 
-struct Packet {
-    CtlSessionProfile header;
-    CtlDisplayMode modes[2] = {{1920,1080,60,1}, {1280,720,50,1}};
-    explicit Packet(UINT attachment) : header{{attachment}, {IDD_PROFILE_VERSION, 0, {42}, IDD_PROFILE_ENABLED, 2, 0}} {}
-    NTSTATUS Send(Device& dev, ULONG code) const {
-        const size_t size = sizeof(CtlDisplayProfile) + header.Profile.ModeCount * sizeof(modes[0]);
-        OutputBuffer out{};
-        if (code == IOCTL_IDD_APPLY_PROFILE || code == IOCTL_IDD_UPDATE_PROFILE_MODES) return dev.Control(code, {&header.Profile, size}, out);
-        return dev.Control(code, {&header, offsetof(CtlSessionProfile, Profile) + size}, out);
-    }
-    Packet Disabled() const {
-        Packet result = *this;
-        result.header.Profile.Flags = result.header.Profile.ModeCount = 0;
-        return result;
-    }
-};
-
-static NTSTATUS TestRenderLimit(LUID gpu, UINT& limit) {
-    const auto& fx = Framework::Get(IddDriverGlobals);
-    if (gpu.LowPart && fx.busyGpu == gpu.LowPart) return STATUS_DEVICE_BUSY;
-    if (gpu.LowPart && fx.preferredRemoved) return STATUS_NOT_FOUND;
-    limit = gpu.LowPart ? gpu.LowPart : 8192;
-    return STATUS_SUCCESS;
+void CheckMixedAutoGpu() {
+    Framework fx;
+    TestDevice device(fx, WideLimit);
+    const auto assigned = WideProfile(0, false);
+    auto waiting = WideProfile(1, true);
+    assert(NT_SUCCESS(assigned.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    assert(NT_SUCCESS(waiting.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    auto& active = *fx.monitor.instance;
+    active.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    assert(device.SelectGpu({}) == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+    fx.DrainModeWork(device, 0);
+    assert(fx.preferredGpu.LowPart == WideLimit && active.QueryTargets().limit == WideLimit);
+    assert(fx.secondMonitor.instance->QueryTargets().limit == WideLimit);
+    waiting.header.Profile.ModeCount = ARRAYSIZE(waiting.modes);
+    assert(NT_SUCCESS(waiting.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    assert(NT_SUCCESS(device.SelectGpu({CommonLimit})));
+    fx.DrainModeWork(device, 1);
+    assert(active.Targets()->size() == 1);
+    assert(NT_SUCCESS(device.SelectGpu({})));
+    fx.DrainModeWork(device, 1);
+    auto& pending = *fx.secondMonitor.instance;
+    assert(SameModes(*active.Targets(), active.profile->modes));
+    assert(pending.QueryTargets().limit == CommonLimit && pending.Targets()->size() == 1);
+    // The assignment may have started before the preference was cleared.
+    pending.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    fx.DrainModeWork(device, 1);
+    assert(SameModes(*pending.Targets(), pending.profile->modes));
+    assert(NT_SUCCESS(waiting.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    assert(NT_SUCCESS(assigned.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
 }
 
-struct TestDevice : Device {
-    OutputBuffer out{};
-    explicit TestDevice(Framework& fx, UINT preferred = 0) : Device(reinterpret_cast<WDFDEVICE>(&fx.deviceContext), TestRenderLimit) {
-        assert(IddMinimumVersionRequired == 4 && NT_SUCCESS(InitAdapter()));
-        assert(NT_SUCCESS(SelectGpu({preferred})));
-    }
-    NTSTATUS SelectGpu(LUID gpu) {
-        return Control(IOCTL_IDD_SET_RENDER_ADAPTER, {&gpu, sizeof(gpu)}, out);
-    }
-};
+void CheckAutoDuringProbe() {
+    Framework fx;
+    TestDevice device(fx, WideLimit);
+    const auto profile = WideProfile(0, true);
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    fx.onAutoProbe = [](Framework&) { return STATUS_DEVICE_BUSY; };
+    assert(device.SelectGpu({}) == STATUS_DEVICE_BUSY && fx.preferredGpu.LowPart == WideLimit && !fx.modeEnqueues);
+    fx.onAutoProbe = [](Framework& state) {
+        state.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+        return STATUS_DEVICE_BUSY;
+    };
+    assert(NT_SUCCESS(device.SelectGpu({})));
+    assert(SameAdapter(fx.preferredGpu, {}) && fx.monitor.instance->AssignedLimit() == WideLimit);
+    assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+}
+
+void CheckAutoHandoff(bool wideOnly) {
+    Framework fx;
+    TestDevice device(fx, WideLimit);
+    const auto first = WideProfile(0, wideOnly);
+    const auto second = WideProfile(1, true);
+    assert(NT_SUCCESS(first.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    assert(NT_SUCCESS(second.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    fx.onAutoProbe = [](Framework& state) {
+        // At least one monitor is unassigned throughout the handoff.
+        state.monitor.instance->ReleaseRenderAssignment();
+        state.secondMonitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+        return STATUS_SUCCESS;
+    };
+    const NTSTATUS expected = wideOnly ? STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED : STATUS_SUCCESS;
+    assert(device.SelectGpu({}) == expected);
+    assert(fx.automaticProbes == 1 && fx.preferredGpu.LowPart == (wideOnly ? WideLimit : 0));
+    fx.DrainModeWork(device, wideOnly ? 0 : 1);
+    assert(fx.monitor.instance->QueryTargets().limit == (wideOnly ? WideLimit : CommonLimit));
+    assert(fx.monitor.instance->Targets()->size() == 1);
+    assert(fx.monitor.instance->Targets()->front().Width == first.modes[wideOnly ? 0 : 1].Width);
+    assert(fx.secondMonitor.instance->QueryTargets().limit == WideLimit);
+    assert(NT_SUCCESS(second.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    assert(NT_SUCCESS(first.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+}
 
 void CheckReplacementRollback(UINT preferred, UINT busyGpu) {
     Framework fx;
@@ -135,7 +122,7 @@ void CheckReplacementRollback(UINT preferred, UINT busyGpu) {
     assert(NT_SUCCESS(original.Send(device, IOCTL_IDD_APPLY_PROFILE)));
     assert(fx.arrivalModes->size() == 1 && fx.arrivalModes->front().Width == 1280);
     assert(fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {16384}));
-    device.RefreshRenderModes();
+    fx.DrainModeWork(device, 1);
     assert(fx.monitor.instance->Targets()->size() == 2);
     fx.busyGpu = busyGpu;
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -155,7 +142,7 @@ void CheckWideOnlyRollback(bool busy) {
     profile.modes[0] = {8193,1080,60,1};
     assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
     fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {16384});
-    device.RefreshRenderModes();
+    fx.DrainModeWork(device, 1);
     profile.header.Profile.ModeCount = 1;
     assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_UPDATE_PROFILE_MODES)));
     fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {16384});
@@ -181,8 +168,9 @@ void CheckRejectedGpuChange() {
     const Monitor& monitor = *fx.monitor.instance;
     const auto rollbackAdapters = [&](LUID gpu) { return monitor.PrepareReplacement(monitor.RequestedTargets(), gpu).previous.adapters; };
     assert(rollbackAdapters(preferred).empty());
+    const UINT queued = fx.modeEnqueues.load();
     assert(device.SelectGpu(smaller) == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
-    assert(monitor.QueryTargets().limit == preferred.LowPart);
+    assert(monitor.QueryTargets().limit == preferred.LowPart && fx.modeEnqueues == queued);
     assert(rollbackAdapters(preferred).empty());
     assert(NT_SUCCESS(second.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
     assert(NT_SUCCESS(device.SelectGpu(smaller)));
@@ -223,9 +211,9 @@ void CheckGpuChangeDuringQuery() {
 #endif
         check(config.EvtIddCxMonitorQueryTargetModes, IDARG_IN_QUERYTARGETMODES{});
     };
-    device.RefreshRenderModes();
+    fx.DrainModeWork(device, 1);
     assert(!fx.onUpdate);
-    device.RefreshRenderModes();
+    fx.DrainModeWork(device, 1);
     assert(fx.monitor.instance->Targets()->size() == 1 && fx.monitor.instance->Targets()->front().Width == 1280);
     assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
 }
@@ -301,6 +289,12 @@ void CheckDriverDevice() {
     CheckWideOnlyRollback(false);
     CheckWideOnlyRollback(true);
     CheckRejectedGpuChange();
+    CheckAutoGpu(true);
+    CheckAutoGpu(false);
+    CheckMixedAutoGpu();
+    CheckAutoDuringProbe();
+    CheckAutoHandoff(false);
+    CheckAutoHandoff(true);
     CheckGpuChangeDuringQuery();
     CheckAdapterSelection();
 }

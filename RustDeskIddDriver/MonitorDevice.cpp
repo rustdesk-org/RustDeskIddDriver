@@ -1,4 +1,5 @@
 #include "Driver.h"
+#include <array>
 #include "MonitorDevice.tmh"
 
 namespace display {
@@ -168,29 +169,83 @@ NTSTATUS Device::ChangeModes(UINT index, Modes modes)
     return Replace(index, std::move(next));
 }
 
+struct RenderPreference {
+    Monitor* monitors[IDD_MAX_CONNECTORS]{};
+    struct Result {
+        NTSTATUS status;
+        bool changed = false;
+    };
+
+    Result Apply(LUID previous, LUID preferred, RenderLimitProbe probe) const {
+        const bool automatic = SameAdapter(preferred, {});
+        if (automatic) {
+            const auto locks = LockAll();
+            if (AllAssigned()) return Commit(previous, automatic, 0);
+        }
+        // A probe can span assignment changes on any connector. Recheck the whole set.
+        UINT limit{};
+        const NTSTATUS status = probe(preferred, limit);
+        const auto locks = LockAll();
+        if (!NT_SUCCESS(status) && (!automatic || !AllAssigned())) return {status};
+        return Commit(previous, automatic, limit);
+    }
+
+private:
+    using Locks = std::array<std::unique_lock<std::mutex>, IDD_MAX_CONNECTORS>;
+    Locks LockAll() const {
+        // Device::controls keeps the slots stable. Take render locks in connector order.
+        Locks locks;
+        for (UINT i = 0; i < IDD_MAX_CONNECTORS; ++i)
+            if (monitors[i]) locks[i] = std::unique_lock<std::mutex>(monitors[i]->renderLock);
+        return locks;
+    }
+
+    bool AllAssigned() const {
+        for (const auto* monitor : monitors)
+            if (monitor && !monitor->assigned) return false;
+        return true;
+    }
+
+    bool AllFit(bool automatic, UINT probedLimit) const {
+        for (const auto* monitor : monitors) {
+            if (!monitor) continue;
+            const UINT limit = automatic && monitor->assigned ? monitor->lastAdapterLimit : probedLimit;
+            if (!monitor->RequestedTargets().Fits(limit)) return false;
+        }
+        return true;
+    }
+
+    Result Commit(LUID previous, bool automatic, UINT probedLimit) const {
+        if (!AllFit(automatic, probedLimit)) return {STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED};
+        // Saving the previous preference for rollback can allocate. Do it before changing limits.
+        for (auto* monitor : monitors)
+            if (monitor) monitor->RememberAdapter(previous);
+        bool changed = false;
+        for (auto* monitor : monitors) {
+            if (!monitor) continue;
+            // A common limit only applies until Windows supplies the actual adapter.
+            monitor->pendingPreference = automatic ? 0 : probedLimit;
+            const UINT limit = monitor->assigned ? monitor->EffectiveAdapterLimit() : probedLimit;
+            if (monitor->ChangeLimit(limit)) changed = true;
+        }
+        return {STATUS_SUCCESS, changed};
+    }
+};
+
 NTSTATUS Device::SetGpu(LUID luid)
 {
     if (!IDD_IS_FUNCTION_AVAILABLE(IddCxAdapterSetRenderAdapter)) return STATUS_NOT_SUPPORTED;
     if (SameAdapter(luid, preferredGpu)) return STATUS_SUCCESS;
-    UINT limit{};
-    NTSTATUS status = probeLimit(luid, limit);
-    if (!NT_SUCCESS(status)) return status;
-    for (const auto& slot : slots)
-        if (slot.handle && !GetMonitor(slot.handle).RequestedTargets().Fits(limit))
-            return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-
-    // The old preference can determine published modes before Windows assigns a swap chain.
-    // Saving it for rollback can allocate, so finish this step before changing any limits.
-    for (const auto& slot : slots)
-        if (slot.handle) GetMonitor(slot.handle).RetainRenderPreference(preferredGpu);
-    bool changed = false;
-    for (const auto& slot : slots)
-        if (slot.handle && GetMonitor(slot.handle).PrepareRenderLimit(limit)) changed = true;
+    RenderPreference preference;
+    for (UINT i = 0; i < IDD_MAX_CONNECTORS; ++i)
+        if (slots[i].handle) preference.monitors[i] = &GetMonitor(slots[i].handle);
+    const auto result = preference.Apply(preferredGpu, luid, probeLimit);
+    if (!NT_SUCCESS(result.status)) return result.status;
     IDARG_IN_ADAPTERSETRENDERADAPTER input = {};
     input.PreferredRenderAdapter = luid;
     preferredGpu = luid;
     IddCxAdapterSetRenderAdapter(adapter, &input);
-    if (changed) WdfWorkItemEnqueue(GetDeviceContext(device)->modeWork);
+    if (result.changed) WdfWorkItemEnqueue(GetDeviceContext(device)->modeWork);
     return STATUS_SUCCESS;
 }
 

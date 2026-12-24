@@ -163,16 +163,14 @@ bool Monitor::ObserveRenderLevel(D3D_FEATURE_LEVEL level, LUID adapter)
     lastAdapterLimit = TextureDimension(level);
     lastAdapter = adapter;
     // A preference submitted while SetDevice was binding still applies to this assignment.
-    const bool changed = ChangeLimit(pendingPreference ? (std::min)(lastAdapterLimit, pendingPreference) : lastAdapterLimit);
+    const bool changed = ChangeLimit(EffectiveAdapterLimit());
     if (changed) WdfWorkItemEnqueue(modeWork);
     return changed;
 }
 
-bool Monitor::PrepareRenderLimit(UINT limit)
+UINT Monitor::EffectiveAdapterLimit() const
 {
-    std::lock_guard<std::mutex> guard(renderLock);
-    pendingPreference = limit;
-    return ChangeLimit(assigned ? (std::min)(lastAdapterLimit, limit) : limit);
+    return pendingPreference ? (std::min)(lastAdapterLimit, pendingPreference) : lastAdapterLimit;
 }
 
 bool Monitor::ChangeLimit(UINT limit)
@@ -219,7 +217,7 @@ void Monitor::CancelWithdrawal()
 UINT Monitor::AssignedLimit() const
 {
     std::lock_guard<std::mutex> guard(renderLock);
-    return assigned ? renderLimit : 0;
+    return assigned ? lastAdapterLimit : 0;
 }
 
 ReplacementTargets Monitor::PrepareReplacement(TargetModes modes, LUID preferred) const

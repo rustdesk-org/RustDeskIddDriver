@@ -1,0 +1,156 @@
+#pragma once
+
+#include "../RustDeskIddDriver/Driver.h"
+#include <atomic>
+#include <cassert>
+#include <utility>
+
+namespace display::test {
+constexpr UINT CommonLimit = 8192;
+constexpr UINT WideLimit = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+constexpr CtlDisplayMode WideMode{10240,4320,60,1};
+
+struct Packet {
+    CtlSessionProfile header;
+    CtlDisplayMode modes[2] = {{1920,1080,60,1}, {1280,720,50,1}};
+    explicit Packet(UINT attachment) : header{{attachment}, {IDD_PROFILE_VERSION, 0, {42}, IDD_PROFILE_ENABLED, 2, 0}} {}
+    NTSTATUS Send(Device& dev, ULONG code) const {
+        const size_t size = sizeof(CtlDisplayProfile) + header.Profile.ModeCount * sizeof(modes[0]);
+        OutputBuffer out{};
+        if (code == IOCTL_IDD_APPLY_PROFILE || code == IOCTL_IDD_UPDATE_PROFILE_MODES) return dev.Control(code, {&header.Profile, size}, out);
+        return dev.Control(code, {&header, offsetof(CtlSessionProfile, Profile) + size}, out);
+    }
+    Packet Disabled() const {
+        Packet result = *this;
+        result.header.Profile.Flags = result.header.Profile.ModeCount = 0;
+        return result;
+    }
+};
+
+inline Packet WideProfile(UINT connector, bool wideOnly) {
+    Packet profile(connector + 1);
+    profile.header.Profile.ConnectorIndex = connector;
+    profile.header.Profile.ContainerId.Data1 += connector;
+    profile.modes[0] = WideMode;
+    if (wideOnly) profile.header.Profile.ModeCount = 1;
+    return profile;
+}
+
+// Use the production IOCTL dispatcher and replace only the WDF/IddCx callbacks.
+struct Framework {
+    AdapterContext adapter{TRUE, STATUS_SUCCESS};
+    DeviceContext deviceContext{};
+    MonitorContext monitor{}, secondMonitor{};
+    DescriptorDirectory directory;
+    DriverContext driver{&directory};
+    WDF_DRIVER_GLOBALS globals{reinterpret_cast<WDFDRIVER>(&driver)};
+    WDFFUNC wdf[WdfFunctionTableNumEntries]{};
+    bool rejectArrival = false, preferredRemoved = false;
+    void (*onUpdate)(Monitor&) = nullptr;
+    UINT busyGpu = 0;
+    LUID preferredGpu{};
+    UINT automaticProbes = 0;
+    std::atomic<UINT> modeEnqueues{0};
+    NTSTATUS (*onAutoProbe)(Framework&) = nullptr;
+    std::shared_ptr<const Modes> arrivalModes;
+    Framework();
+    ~Framework() {
+        assert(!monitor.instance && !secondMonitor.instance);
+        WdfDriverGlobals = nullptr;
+        WdfFunctions = nullptr;
+        IddDriverGlobals = nullptr;
+    }
+    void DrainModeWork(Device& device, UINT expectedEnqueues) {
+        // An update can queue another pass while the current one runs.
+        const UINT count = modeEnqueues.exchange(0);
+        assert(count == expectedEnqueues);
+        if (count) device.RefreshRenderModes();
+    }
+    static Framework& Get(PIDD_DRIVER_GLOBALS id) { return *reinterpret_cast<Framework*>(id); }
+    static void* FASTCALL Context(PWDF_DRIVER_GLOBALS, WDFOBJECT object, PCWDF_OBJECT_CONTEXT_TYPE_INFO) { return object; }
+    static void Delete(PWDF_DRIVER_GLOBALS, WDFOBJECT object) {
+        delete std::exchange(reinterpret_cast<MonitorContext*>(object)->instance, nullptr);
+    }
+    static void EnqueueModeWork(PWDF_DRIVER_GLOBALS globals, WDFWORKITEM work) {
+        auto* fx = reinterpret_cast<Framework*>(work);
+        assert(fx && globals == &fx->globals);
+        ++fx->modeEnqueues;
+    }
+    static NTSTATUS NTAPI Init(PIDD_DRIVER_GLOBALS id, const IDARG_IN_ADAPTER_INIT*, IDARG_OUT_ADAPTER_INIT* out) {
+        out->AdapterObject = reinterpret_cast<IDDCX_ADAPTER>(&Get(id).adapter);
+        return STATUS_SUCCESS;
+    }
+    static NTSTATUS NTAPI Create(PIDD_DRIVER_GLOBALS id, IDDCX_ADAPTER, const IDARG_IN_MONITORCREATE* in, IDARG_OUT_MONITORCREATE* out) {
+        auto& fx = Get(id);
+        MonitorContext* const monitors[] = {&fx.monitor, &fx.secondMonitor};
+        const UINT index = in->pMonitorInfo->ConnectorIndex;
+        assert(index < ARRAYSIZE(monitors) && !monitors[index]->instance);
+        out->MonitorObject = reinterpret_cast<IDDCX_MONITOR>(monitors[index]);
+        return STATUS_SUCCESS;
+    }
+    static NTSTATUS NTAPI Arrive(PIDD_DRIVER_GLOBALS id, IDDCX_MONITOR monitor, IDARG_OUT_MONITORARRIVAL* out) {
+        auto& fx = Get(id);
+        if (std::exchange(fx.rejectArrival, false)) return STATUS_UNSUCCESSFUL;
+        fx.arrivalModes = GetMonitor(monitor).Targets();
+        assert(!fx.arrivalModes->empty());
+        *out = {};
+        return STATUS_SUCCESS;
+    }
+    static NTSTATUS NTAPI Depart(PIDD_DRIVER_GLOBALS, IDDCX_MONITOR monitor) {
+        Delete(nullptr, reinterpret_cast<WDFOBJECT>(monitor));
+        return STATUS_SUCCESS;
+    }
+    template<class T> static NTSTATUS NTAPI Updated(PIDD_DRIVER_GLOBALS id, IDDCX_MONITOR monitor, const T*) {
+        if (auto action = std::exchange(Get(id).onUpdate, nullptr)) action(GetMonitor(monitor));
+        return STATUS_SUCCESS;
+    }
+};
+
+inline Framework::Framework() {
+    WdfDriverGlobals = &globals;
+    WdfFunctions = wdf;
+    IddDriverGlobals = reinterpret_cast<PIDD_DRIVER_GLOBALS>(this);
+    wdf[WdfObjectGetTypedContextWorkerTableIndex] = reinterpret_cast<WDFFUNC>(Context);
+    wdf[WdfObjectDeleteTableIndex] = reinterpret_cast<WDFFUNC>(Delete);
+    deviceContext.modeWork = reinterpret_cast<WDFWORKITEM>(this);
+    wdf[WdfWorkItemEnqueueTableIndex] = reinterpret_cast<WDFFUNC>(EnqueueModeWork);
+    IddFunctions[IddCxAdapterInitAsyncTableIndex] = reinterpret_cast<PFN_IDD_CX>(Init);
+    IddFunctions[IddCxAdapterSetRenderAdapterTableIndex] = reinterpret_cast<PFN_IDD_CX>(
+        +[](PIDD_DRIVER_GLOBALS id, IDDCX_ADAPTER, const IDARG_IN_ADAPTERSETRENDERADAPTER* in) {
+            Get(id).preferredGpu = in->PreferredRenderAdapter;
+        });
+    IddFunctions[IddCxMonitorCreateTableIndex] = reinterpret_cast<PFN_IDD_CX>(Create);
+    IddFunctions[IddCxMonitorArrivalTableIndex] = reinterpret_cast<PFN_IDD_CX>(Arrive);
+    IddFunctions[IddCxMonitorDepartureTableIndex] = reinterpret_cast<PFN_IDD_CX>(Depart);
+    IddFunctions[IddCxMonitorUpdateModesTableIndex] = reinterpret_cast<PFN_IDD_CX>(Updated<IDARG_IN_UPDATEMODES>);
+#if IDDCX_VERSION_MINOR >= 10
+    IddFunctions[IddCxMonitorUpdateModes2TableIndex] = reinterpret_cast<PFN_IDD_CX>(Updated<IDARG_IN_UPDATEMODES2>);
+#endif
+}
+
+inline NTSTATUS TestRenderLimit(LUID gpu, UINT& limit) {
+    auto& fx = Framework::Get(IddDriverGlobals);
+    if (SameAdapter(gpu, {})) {
+        ++fx.automaticProbes;
+        if (auto action = std::exchange(fx.onAutoProbe, nullptr)) {
+            const NTSTATUS status = action(fx);
+            if (!NT_SUCCESS(status)) return status;
+        }
+    }
+    if (gpu.LowPart && fx.busyGpu == gpu.LowPart) return STATUS_DEVICE_BUSY;
+    if (gpu.LowPart && fx.preferredRemoved) return STATUS_NOT_FOUND;
+    limit = gpu.LowPart ? gpu.LowPart : CommonLimit;
+    return STATUS_SUCCESS;
+}
+
+struct TestDevice : Device {
+    OutputBuffer out{};
+    explicit TestDevice(Framework& fx, UINT preferred = 0) : Device(reinterpret_cast<WDFDEVICE>(&fx.deviceContext), TestRenderLimit) {
+        assert(IddMinimumVersionRequired == 4 && NT_SUCCESS(InitAdapter()));
+        assert(NT_SUCCESS(SelectGpu({preferred})));
+    }
+    NTSTATUS SelectGpu(LUID gpu) {
+        return Control(IOCTL_IDD_SET_RENDER_ADAPTER, {&gpu, sizeof(gpu)}, out);
+    }
+};
+} // namespace display::test

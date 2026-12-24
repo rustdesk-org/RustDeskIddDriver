@@ -24,7 +24,7 @@ try {
     & $compiler /nologo /EHsc /std:c++17 /MD /Gy $callingConvention /DUMDF_DRIVER /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 `
         /DIDDCX_VERSION_MAJOR=1 "/DIDDCX_VERSION_MINOR=$IddMinor" /DIDDCX_MINIMUM_VERSION_REQUIRED=4 `
         /DWPP_MACRO_USE_KM_VERSION_FOR_UM "/I$IddInclude" "/I$Kit/Include/wdf/umdf/2.25" "/I$build" `
-        "$PSScriptRoot/driver_profiles.cpp" "$PSScriptRoot/driver_device.cpp" `
+        "$PSScriptRoot/driver_profiles.cpp" "$PSScriptRoot/driver_device.cpp" "$PSScriptRoot/driver_color.cpp" `
         "$project/../RustDeskIddApp/ProfileFile.cpp" `
         "$project/MonitorProfile.cpp" "$project/GeneratedEdid.cpp" "$project/ColorState.cpp" `
         "$project/CursorState.cpp" "$project/AdvancedColor.cpp" "$project/DisplayModes.cpp" @traced `

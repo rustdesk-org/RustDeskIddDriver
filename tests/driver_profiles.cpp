@@ -235,58 +235,7 @@ static void CheckVersionGate() {
     IddStructures = nullptr;
 }
 
-static void CheckHdrMetadata() {
-    ColorOutput color;
-    const CtlDisplayTarget target{};
-    const auto read = [&] {
-        CtlCaptureColor capture{};
-        OutputBuffer buffer{reinterpret_cast<BYTE*>(&capture), sizeof(capture)};
-        assert(NT_SUCCESS(color.Read(buffer, &target)) && buffer.used == sizeof(capture));
-        return capture;
-    };
-    const IDDCX_PATH2 path{sizeof(IDDCX_PATH2), nullptr, IDDCX_PATH_FLAGS_ACTIVE, {},
-                           {IDDCX_COLOR_SPACE_G2084_P2020, {IDDCX_BITS_PER_COMPONENT_10}}};
-    color.Commit(path);
-    IDDCX_HDR10_METADATA hdr{};
-    hdr.MaxContentLightLevel = 1000;
-    IDARG_IN_MONITOR_SET_DEFAULT_HDR_METADATA input{IDDCX_HDRMETADATA_TYPE_HDR10, sizeof(hdr), {&hdr}};
-    assert(NT_SUCCESS(color.SetDefault(input)));
-    IDDCX_METADATA2 frame{};
-    frame.ValidFlags = IDDCX_METADATA2_VALID_FLAGS_HDR10METADATA;
-    frame.SdrWhiteLevel = 203;
-    frame.SurfaceColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
-    frame.Hdr10FrameMetaData.NewMetaData.MaxContentLightLevel = 400;
-    for (auto type : {IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT, IDDCX_HDR10_FRAME_METADATA_TYPE_NEW,
-                      IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED, IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT}) {
-        frame.Hdr10FrameMetaData.Type = type;
-        color.Frame(frame);
-        const auto capture = read();
-        const auto& expected = type == IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT ? hdr : frame.Hdr10FrameMetaData.NewMetaData;
-        assert(capture.Color.FrameAvailable && capture.Color.HasHdr10Metadata && capture.Color.SdrWhiteNits == 203);
-        assert(!memcmp(capture.Color.Hdr10Metadata, &expected, sizeof(expected)));
-        if (type == IDDCX_HDR10_FRAME_METADATA_TYPE_NEW) {
-            color.Commit(path);
-            hdr.MaxContentLightLevel = 2000;
-            assert(NT_SUCCESS(color.SetDefault(input)) && read().Generation == capture.Generation);
-        }
-    }
-    const auto previous = read();
-    hdr.MaxContentLightLevel = 3000;
-    assert(NT_SUCCESS(color.SetDefault(input)));
-    frame.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED;
-    color.Frame(frame);
-    const auto unchanged = read();
-    assert(unchanged.Generation == previous.Generation);
-    assert(!memcmp(unchanged.Color.Hdr10Metadata, previous.Color.Hdr10Metadata, sizeof(hdr)));
-    frame.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT;
-    color.Frame(frame);
-    assert(!memcmp(read().Color.Hdr10Metadata, &hdr, sizeof(hdr)));
-    frame.ValidFlags = IDDCX_METADATA2_VALID_FLAGS_NONE;
-    color.Frame(frame);
-    assert(!read().Color.HasHdr10Metadata);
-    color.ResetFrames();
-    assert(!read().Color.FrameAvailable);
-}
+void CheckHdrMetadata();
 #endif
 
 int main() {

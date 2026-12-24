@@ -23,7 +23,12 @@ NTSTATUS ColorOutput::Read(OutputBuffer& out, const CtlDisplayTarget* target)
         memcpy(out.data + offsetof(CtlCaptureColor, Target), target, sizeof(*target));
         memcpy(out.data + offsetof(CtlCaptureColor, RenderAdapterLuid), &renderAdapterLuid, sizeof(renderAdapterLuid));
     }
-    memcpy(out.data, &state, sizeof(state));
+    auto snapshot = state;
+    if (!snapshot.FrameAvailable || !snapshot.HasHdr10Metadata) {
+        snapshot.HasHdr10Metadata = FALSE;
+        memset(snapshot.Hdr10Metadata, 0, sizeof(snapshot.Hdr10Metadata));
+    }
+    memcpy(out.data, &snapshot, sizeof(snapshot));
     if (gammaBytes) memcpy(out.data + header, gamma.data(), gammaBytes);
     out.used = header + gammaBytes;
     return STATUS_SUCCESS;
@@ -124,7 +129,8 @@ void ColorOutput::Commit(UINT space, UINT bits)
     state.WireColorSpace = space;
     state.WireRgbBits = bits;
     state.FrameAvailable = FALSE;
-    state.HasHdr10Metadata = FALSE;
+    // The first frame after a format change can still say UNCHANGED on the same swap chain.
+    if (!space) state.HasHdr10Metadata = FALSE;
 }
 
 } // namespace display

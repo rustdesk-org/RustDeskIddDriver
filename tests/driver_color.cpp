@@ -1,0 +1,134 @@
+#include "../RustDeskIddDriver/Driver.h"
+#include <cassert>
+#include <cstring>
+
+#if IDDCX_VERSION_MINOR >= 10
+using namespace display;
+
+namespace {
+constexpr USHORT InitialDefault = 1000;
+constexpr USHORT UpdatedDefault = 2000;
+constexpr USHORT LatestDefault = 3000;
+const IDDCX_PATH2 HdrPath{sizeof(IDDCX_PATH2), nullptr, IDDCX_PATH_FLAGS_ACTIVE, {},
+                           {IDDCX_COLOR_SPACE_G2084_P2020, {IDDCX_BITS_PER_COMPONENT_10}}};
+const IDDCX_PATH2 SdrPath{sizeof(IDDCX_PATH2), nullptr, IDDCX_PATH_FLAGS_ACTIVE, {},
+                           {IDDCX_COLOR_SPACE_G22_P709, {IDDCX_BITS_PER_COMPONENT_8}}};
+
+CtlCaptureColor ReadColor(ColorOutput& color) {
+    CtlCaptureColor capture{};
+    const CtlDisplayTarget target{};
+    OutputBuffer buffer{reinterpret_cast<BYTE*>(&capture), sizeof(capture)};
+    assert(NT_SUCCESS(color.Read(buffer, &target)) && buffer.used == sizeof(capture));
+    CtlColorState direct{};
+    OutputBuffer plain{reinterpret_cast<BYTE*>(&direct), sizeof(direct)};
+    assert(NT_SUCCESS(color.Read(plain)) && plain.used == sizeof(direct));
+    assert(!memcmp(&direct, &capture.Color, sizeof(direct)));
+    if (!direct.HasHdr10Metadata) {
+        const IDDCX_HDR10_METADATA empty{};
+        assert(!memcmp(direct.Hdr10Metadata, &empty, sizeof(empty)));
+    }
+    return capture;
+}
+
+IDDCX_METADATA2 NewHdrFrame() {
+    constexpr USHORT ContentLightLevel = 400;
+    constexpr UINT SdrWhiteNits = 203;
+    IDDCX_METADATA2 frame{};
+    frame.ValidFlags = IDDCX_METADATA2_VALID_FLAGS_HDR10METADATA;
+    frame.SdrWhiteLevel = SdrWhiteNits;
+    frame.SurfaceColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+    frame.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_NEW;
+    frame.Hdr10FrameMetaData.NewMetaData.MaxContentLightLevel = ContentLightLevel;
+    return frame;
+}
+
+void CheckFormatChange() {
+    ColorOutput color;
+    color.Commit(HdrPath);
+    const auto frame = NewHdrFrame();
+    color.Frame(frame);
+    const auto before = ReadColor(color);
+    assert(before.Color.FrameAvailable && before.Color.HasHdr10Metadata);
+    assert(before.Color.WireColorSpace == IDD_WIRE_HDR10 && before.Color.WireRgbBits == IDD_WIRE_10BPC);
+
+    color.Commit(SdrPath);
+    const auto pending = ReadColor(color);
+    assert(pending.Generation > before.Generation);
+    assert(pending.Color.WireColorSpace == IDD_WIRE_SDR && pending.Color.WireRgbBits == IDD_WIRE_8BPC);
+    assert(!pending.Color.FrameAvailable && !pending.Color.HasHdr10Metadata);
+
+    // Keep the same swap chain. UNCHANGED carries no replacement metadata.
+    IDDCX_METADATA2 unchanged{};
+    unchanged.ValidFlags = IDDCX_METADATA2_VALID_FLAGS_HDR10METADATA;
+    unchanged.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED;
+    unchanged.SurfaceColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    color.Frame(unchanged);
+    const auto next = ReadColor(color);
+    assert(next.Generation > pending.Generation && next.Color.FrameAvailable);
+    assert(next.Color.ColorSpace == unchanged.SurfaceColorSpace);
+    assert(next.Color.HasHdr10Metadata);
+    assert(!memcmp(next.Color.Hdr10Metadata, &frame.Hdr10FrameMetaData.NewMetaData, sizeof(next.Color.Hdr10Metadata)));
+
+    color.ResetFrames();
+    color.Frame(unchanged);
+    const auto restarted = ReadColor(color);
+    assert(restarted.Color.FrameAvailable && !restarted.Color.HasHdr10Metadata);
+
+    color.Commit(HdrPath);
+    color.Frame(frame);
+    const IDDCX_PATH2 inactive{sizeof(IDDCX_PATH2)};
+    color.Commit(inactive);
+    color.Commit(SdrPath);
+    color.Frame(unchanged);
+    assert(!ReadColor(color).Color.HasHdr10Metadata);
+}
+} // namespace
+
+void CheckHdrMetadata() {
+    CheckFormatChange();
+    ColorOutput color;
+    color.Commit(HdrPath);
+    IDDCX_HDR10_METADATA hdr{};
+    hdr.MaxContentLightLevel = InitialDefault;
+    IDARG_IN_MONITOR_SET_DEFAULT_HDR_METADATA input{IDDCX_HDRMETADATA_TYPE_HDR10, sizeof(hdr), {&hdr}};
+    assert(NT_SUCCESS(color.SetDefault(input)));
+    auto frame = NewHdrFrame();
+    for (auto type : {IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT, IDDCX_HDR10_FRAME_METADATA_TYPE_NEW,
+                      IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED, IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT}) {
+        frame.Hdr10FrameMetaData.Type = type;
+        color.Frame(frame);
+        const auto capture = ReadColor(color);
+        const auto& expected = type == IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT ? hdr : frame.Hdr10FrameMetaData.NewMetaData;
+        assert(capture.Color.FrameAvailable && capture.Color.HasHdr10Metadata && capture.Color.SdrWhiteNits == frame.SdrWhiteLevel);
+        assert(!memcmp(capture.Color.Hdr10Metadata, &expected, sizeof(expected)));
+        if (type == IDDCX_HDR10_FRAME_METADATA_TYPE_NEW) {
+            color.Commit(HdrPath);
+            hdr.MaxContentLightLevel = UpdatedDefault;
+            assert(NT_SUCCESS(color.SetDefault(input)) && ReadColor(color).Generation == capture.Generation);
+        }
+    }
+    const auto previous = ReadColor(color);
+    hdr.MaxContentLightLevel = LatestDefault;
+    assert(NT_SUCCESS(color.SetDefault(input)));
+    frame.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED;
+    color.Frame(frame);
+    const auto unchanged = ReadColor(color);
+    assert(unchanged.Generation == previous.Generation);
+    assert(!memcmp(unchanged.Color.Hdr10Metadata, previous.Color.Hdr10Metadata, sizeof(hdr)));
+    color.Commit(SdrPath);
+    color.Frame(frame);
+    assert(!memcmp(ReadColor(color).Color.Hdr10Metadata, previous.Color.Hdr10Metadata, sizeof(hdr)));
+    frame.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_DEFAULT;
+    color.Frame(frame);
+    assert(!memcmp(ReadColor(color).Color.Hdr10Metadata, &hdr, sizeof(hdr)));
+    frame.ValidFlags = IDDCX_METADATA2_VALID_FLAGS_NONE;
+    color.Frame(frame);
+    assert(!ReadColor(color).Color.HasHdr10Metadata);
+    frame.ValidFlags = IDDCX_METADATA2_VALID_FLAGS_HDR10METADATA;
+    frame.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED;
+    color.Frame(frame);
+    assert(!ReadColor(color).Color.HasHdr10Metadata);
+    color.ResetFrames();
+    assert(!ReadColor(color).Color.FrameAvailable);
+}
+#endif

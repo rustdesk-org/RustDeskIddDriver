@@ -127,7 +127,8 @@ void ConfigureModes(IDD_CX_CLIENT_CONFIG& config)
     config.EvtIddCxAdapterCommitModes = Commit;
 }
 
-Monitor::Monitor(ProfilePtr p, InitialTargets initial, WDFWORKITEM work) : profile(std::move(p)), modeWork(work),
+Monitor::Monitor(ProfilePtr p, InitialTargets initial, std::shared_ptr<AdapterModeWork> work) :
+    profile(std::move(p)), modeWork(std::move(work)),
     renderLimit(initial.limit), lastAdapter(initial.adapter), adapters(std::move(initial.adapters)),
     publishedLimit(initial.limit), requested(std::move(initial.requested)), targets(Available(requested.modes, initial.limit))
 {
@@ -164,7 +165,7 @@ bool Monitor::ObserveRenderLevel(D3D_FEATURE_LEVEL level, LUID adapter)
     lastAdapter = adapter;
     // A preference submitted while SetDevice was binding still applies to this assignment.
     const bool changed = ChangeLimit(EffectiveAdapterLimit());
-    if (changed) WdfWorkItemEnqueue(modeWork);
+    if (changed) modeWork->Enqueue();
     return changed;
 }
 
@@ -194,7 +195,7 @@ void Monitor::ReleaseRenderAssignment()
     if (!assigned) return;
     assigned = false;
     // Without a pending preference, retain the capability published before unassignment.
-    if (ChangeLimit(pendingPreference) && !withdrawing) WdfWorkItemEnqueue(modeWork);
+    if (ChangeLimit(pendingPreference) && !withdrawing) modeWork->Enqueue();
 }
 
 bool Monitor::BeginWithdrawal(RenderChange change)
@@ -272,13 +273,13 @@ NTSTATUS Monitor::CommitTargets(RenderChange change)
         // The new GPU cannot use any configured mode. Queue withdrawal or a later reassignment.
         targets = requested.modes;
         republishTargets = true;
-        WdfWorkItemEnqueue(modeWork);
+        modeWork->Enqueue();
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
     republishTargets = false;
     const UINT previousLimit = std::exchange(publishedLimit, change.limit);
     if (renderRevision != change.revision && !renderLimit && ChangeLimit(previousLimit))
-        WdfWorkItemEnqueue(modeWork);
+        modeWork->Enqueue();
     return STATUS_SUCCESS;
 }
 } // namespace display

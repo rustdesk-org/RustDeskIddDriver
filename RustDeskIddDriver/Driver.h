@@ -145,9 +145,20 @@ struct ReplacementTargets {
     InitialTargets previous, next;
 };
 
+// The WDF work item survives adapter restarts. Each adapter can revoke its monitors' access.
+class AdapterModeWork {
+public:
+    explicit AdapterModeWork(WDFWORKITEM work) : item(work) {}
+    void Enqueue();
+    void Stop();
+private:
+    std::mutex lock;
+    WDFWORKITEM item;
+};
+
 class Monitor {
 public:
-    Monitor(ProfilePtr p, InitialTargets initial, WDFWORKITEM modeWork);
+    Monitor(ProfilePtr p, InitialTargets initial, std::shared_ptr<AdapterModeWork> work);
     ~Monitor();
     NTSTATUS Assign(const IDARG_IN_SETSWAPCHAIN& args);
     void Unassign();
@@ -188,7 +199,7 @@ private:
     void RememberAdapter(LUID adapter);
     UINT EffectiveAdapterLimit() const;
     bool ChangeLimit(UINT limit);
-    const WDFWORKITEM modeWork;
+    const std::shared_ptr<AdapterModeWork> modeWork;
     mutable std::mutex renderLock;
     UINT renderLimit;
     bool assigned = false;
@@ -258,6 +269,7 @@ private:
     const RenderLimitProbe probeLimit;
     LUID preferredGpu{};
     IDDCX_ADAPTER adapter{};
+    std::shared_ptr<AdapterModeWork> modeWork;
     Slot slots[IDD_MAX_CONNECTORS];
     UINT64 arrivals[IDD_MAX_CONNECTORS]{}; // Survives slot resets while this device handle is open.
     std::mutex controls;
@@ -277,6 +289,7 @@ inline DescriptorDirectory& Descriptors() { return *GetDriverContext(WdfGetDrive
 
 void ConfigureModes(IDD_CX_CLIENT_CONFIG& config);
 void ConfigureColor(IDD_CX_CLIENT_CONFIG& config);
+EVT_WDF_DEVICE_RELEASE_HARDWARE ReleaseHardware;
 EVT_IDD_CX_DEVICE_IO_CONTROL DeviceControl;
 EVT_IDD_CX_ADAPTER_INIT_FINISHED AdapterReady;
 EVT_IDD_CX_MONITOR_ASSIGN_SWAPCHAIN AssignSwapChain;

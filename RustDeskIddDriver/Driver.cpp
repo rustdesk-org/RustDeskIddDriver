@@ -88,10 +88,7 @@ NTSTATUS AddDevice(WDFDRIVER, PWDFDEVICE_INIT init)
     WDF_PNPPOWER_EVENT_CALLBACKS power;
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&power);
     power.EvtDeviceD0Entry = PowerOn;
-    power.EvtDeviceReleaseHardware = [](WDFDEVICE device, WDFCMRESLIST) {
-        GetDeviceContext(device)->instance->ReleaseAdapter();
-        return STATUS_SUCCESS;
-    };
+    power.EvtDeviceReleaseHardware = ReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(init, &power);
 
     IDD_CX_CLIENT_CONFIG config;
@@ -127,6 +124,30 @@ NTSTATUS PowerOn(WDFDEVICE device, WDF_POWER_DEVICE_STATE)
 }
 
 namespace display {
+void AdapterModeWork::Enqueue()
+{
+    // Stop must wait for a submission that has already obtained the handle.
+    std::lock_guard<std::mutex> guard(lock);
+    if (item) WdfWorkItemEnqueue(item);
+}
+
+void AdapterModeWork::Stop()
+{
+    std::lock_guard<std::mutex> guard(lock);
+    item = nullptr;
+}
+
+_Use_decl_annotations_
+NTSTATUS ReleaseHardware(WDFDEVICE device, WDFCMRESLIST)
+{
+    auto* context = GetDeviceContext(device);
+    context->instance->ReleaseAdapter();
+    // A retry can enqueue one last pass. Drain it outside the device controls lock.
+    WdfTimerStop(context->modeRetry, TRUE);
+    WdfWorkItemFlush(context->modeWork);
+    return STATUS_SUCCESS;
+}
+
 static void SetRestartAdapter(WDFDEVICE device, IDDCX_ADAPTER adapter)
 {
     auto* owner = GetDeviceContext(device);
@@ -154,6 +175,8 @@ void Device::ReleaseAdapter()
 {
     std::lock_guard<std::mutex> guard(controls);
     if (!adapter) return;
+    modeWork->Stop();
+    modeWork.reset();
     SetRestartAdapter(device, nullptr);
     // IddCx owns the handles. The WDF device can outlive its stopped adapter.
     for (auto& slot : slots) {
@@ -170,6 +193,12 @@ NTSTATUS Device::InitAdapter()
     if (adapter) {
         auto* state = GetAdapterContext(adapter);
         return InterlockedCompareExchange(&state->initFinished, 0, 0) ? state->initStatus : STATUS_SUCCESS;
+    }
+    std::shared_ptr<AdapterModeWork> work;
+    try {
+        work = std::make_shared<AdapterModeWork>(GetDeviceContext(device)->modeWork);
+    } catch (const std::bad_alloc&) {
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
     IDDCX_ENDPOINT_VERSION version = {};
     version.Size = sizeof(version);
@@ -198,6 +227,7 @@ NTSTATUS Device::InitAdapter()
     IDARG_OUT_ADAPTER_INIT result = {};
     NTSTATUS status = IddCxAdapterInitAsync(&input, &result);
     if (NT_SUCCESS(status)) {
+        modeWork = std::move(work);
         adapter = result.AdapterObject;
         auto* state = GetAdapterContext(adapter);
         SetRestartAdapter(device, adapter);

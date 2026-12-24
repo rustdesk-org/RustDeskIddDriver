@@ -66,6 +66,27 @@ struct Framework {
         assert(count == expectedEnqueues);
         if (count) device.RefreshRenderModes();
     }
+    void ReleaseWithPendingRetry(Device& device) {
+        deviceContext.instance = &device;
+        deviceContext.modeRetry = reinterpret_cast<WDFTIMER>(this);
+        WdfWorkItemEnqueue(deviceContext.modeWork);
+        wdf[WdfTimerStopTableIndex] = reinterpret_cast<WDFFUNC>(
+            +[](PWDF_DRIVER_GLOBALS, WDFTIMER timer, BOOLEAN wait) -> BOOLEAN {
+                auto& fx = Get(IddDriverGlobals);
+                assert(wait && timer == fx.deviceContext.modeRetry);
+                // An already running retry finishes before the synchronous stop returns.
+                WdfWorkItemEnqueue(fx.deviceContext.modeWork);
+                return FALSE;
+            });
+        wdf[WdfWorkItemFlushTableIndex] = reinterpret_cast<WDFFUNC>(
+            +[](PWDF_DRIVER_GLOBALS, WDFWORKITEM work) {
+                auto& fx = Get(IddDriverGlobals);
+                assert(work == fx.deviceContext.modeWork);
+                fx.DrainModeWork(*fx.deviceContext.instance, 2);
+            });
+        assert(NT_SUCCESS(ReleaseHardware(reinterpret_cast<WDFDEVICE>(&deviceContext), nullptr)));
+        assert(!modeEnqueues);
+    }
     static Framework& Get(PIDD_DRIVER_GLOBALS id) { return *reinterpret_cast<Framework*>(id); }
     static void* FASTCALL Context(PWDF_DRIVER_GLOBALS, WDFOBJECT object, PCWDF_OBJECT_CONTEXT_TYPE_INFO) { return object; }
     static void Delete(PWDF_DRIVER_GLOBALS, WDFOBJECT object) {
@@ -153,4 +174,32 @@ struct TestDevice : Device {
         return Control(IOCTL_IDD_SET_RENDER_ADAPTER, {&gpu, sizeof(gpu)}, out);
     }
 };
+
+inline void CheckAdapterRemoval() {
+    Framework fx;
+    TestDevice device(fx, CommonLimit);
+    const auto profile = WideProfile(0, false);
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_10_0, {CommonLimit});
+    assert(NT_SUCCESS(device.SelectGpu({WideLimit})));
+    fx.DrainModeWork(device, 0);
+
+    // Delay monitor cleanup to exercise both worker callbacks after hardware release.
+    fx.ReleaseWithPendingRetry(device);
+    std::unique_ptr<Monitor> old(std::exchange(fx.monitor.instance, nullptr));
+    old->ReleaseRenderAssignment();
+    assert(!fx.modeEnqueues);
+    old->ObserveRenderLevel(D3D_FEATURE_LEVEL_10_0, {CommonLimit});
+    assert(!fx.modeEnqueues);
+
+    // The fixture reuses both WDF handles. Only the new monitor may schedule work.
+    assert(NT_SUCCESS(device.InitAdapter()));
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    old->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    assert(!fx.modeEnqueues);
+    fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    fx.DrainModeWork(device, 1);
+    assert(fx.monitor.instance->Targets()->size() == profile.header.Profile.ModeCount);
+    assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+}
 } // namespace display::test

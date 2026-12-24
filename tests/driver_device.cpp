@@ -280,8 +280,8 @@ static void CheckAdapterSelection() {
     catch (const std::system_error& error) { assert(error.code().value() == ERROR_NO_MORE_ITEMS); }
 }
 } // namespace
-
 void CheckDriverDevice() {
+    CheckAdapterRemoval();
     CheckSessionOwner();
     CheckOutputQuerySizes();
     for (UINT preferred : {0u, 8192u})

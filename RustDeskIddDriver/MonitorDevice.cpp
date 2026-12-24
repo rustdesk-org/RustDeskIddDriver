@@ -65,7 +65,7 @@ NTSTATUS Device::Arrive(const ProfilePtr& profile, const GUID& attachment, Initi
     }
     std::unique_ptr<Monitor> monitor;
     try {
-        monitor = std::make_unique<Monitor>(profile, std::move(initial), GetDeviceContext(device)->modeWork);
+        monitor = std::make_unique<Monitor>(profile, std::move(initial), modeWork);
     } catch (const std::bad_alloc&) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -245,7 +245,7 @@ NTSTATUS Device::SetGpu(LUID luid)
     input.PreferredRenderAdapter = luid;
     preferredGpu = luid;
     IddCxAdapterSetRenderAdapter(adapter, &input);
-    if (result.changed) WdfWorkItemEnqueue(GetDeviceContext(device)->modeWork);
+    if (result.changed) modeWork->Enqueue();
     return STATUS_SUCCESS;
 }
 

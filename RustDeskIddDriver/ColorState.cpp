@@ -124,7 +124,8 @@ void ColorOutput::Commit(const IDDCX_PATH2& path)
 void ColorOutput::Commit(UINT space, UINT bits)
 {
     std::lock_guard<std::mutex> guard(lock);
-    if (space && state.WireColorSpace == space && state.WireRgbBits == bits) return;
+    const bool invalidateFrame = !space && state.FrameAvailable;
+    if (!invalidateFrame && state.WireColorSpace == space && state.WireRgbBits == bits) return;
     ++generation;
     state.WireColorSpace = space;
     state.WireRgbBits = bits;

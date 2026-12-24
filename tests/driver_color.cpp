@@ -76,11 +76,26 @@ void CheckFormatChange() {
 
     color.Commit(HdrPath);
     color.Frame(frame);
+    const auto active = ReadColor(color);
     const IDDCX_PATH2 inactive{sizeof(IDDCX_PATH2)};
     color.Commit(inactive);
+    const auto stopped = ReadColor(color);
+    assert(stopped.Generation > active.Generation);
+    assert(!stopped.Color.FrameAvailable && !stopped.Color.HasHdr10Metadata);
+    color.Commit(inactive);
+    assert(ReadColor(color).Generation == stopped.Generation);
     color.Commit(SdrPath);
+    assert(ReadColor(color).Generation > stopped.Generation);
     color.Frame(unchanged);
     assert(!ReadColor(color).Color.HasHdr10Metadata);
+
+    // A frame arriving between two inactive commits still needs to be invalidated.
+    color.Commit(inactive);
+    color.Frame(frame);
+    const auto late = ReadColor(color);
+    color.Commit(inactive);
+    const auto cleared = ReadColor(color);
+    assert(cleared.Generation > late.Generation && !cleared.Color.FrameAvailable);
 }
 } // namespace
 

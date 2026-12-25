@@ -76,7 +76,11 @@ NTSTATUS Device::InitialLimit(InitialTargets& initial) const
 NTSTATUS Monitor::MeasureTargetLimit(const Modes& modes, LUID preferred, RenderLimitProbe probe)
 {
     if (FitsMinimumSurface(modes)) return STATUS_SUCCESS;
-    const auto needsProbe = [&] { return !assigned && !renderLimit && publishedLimit == MinimumTextureDimension; };
+    const auto needsProbe = [&] {
+        // A chain can exit before withdrawal, leaving only the previous published modes.
+        const bool incompatible = lastAdapterLimit && !requested.Fits(lastAdapterLimit);
+        return !assigned && !renderLimit && (publishedLimit == MinimumTextureDimension || incompatible);
+    };
     {
         std::lock_guard<std::mutex> guard(renderLock);
         if (!needsProbe()) return STATUS_SUCCESS;
@@ -86,6 +90,7 @@ NTSTATUS Monitor::MeasureTargetLimit(const Modes& modes, LUID preferred, RenderL
     std::lock_guard<std::mutex> guard(renderLock);
     if (!needsProbe()) return STATUS_SUCCESS; // A concurrent assignment supplied the actual limit.
     if (NT_SUCCESS(status)) {
+        if (!requested.Fits(measured)) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
         RememberAdapter(preferred);
         lastAdapter = preferred;
         ChangeLimit(measured);

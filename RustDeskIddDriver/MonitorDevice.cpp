@@ -238,13 +238,6 @@ private:
         return true;
     }
 
-    UINT CurrentLimit(const Monitor& monitor, LUID previous, UINT probedLimit) const {
-        if (!monitor.assigned) return probedLimit;
-        // A healthy chain keeps its actual limit until release during recovery.
-        if (recheck && !SameAdapter(monitor.lastAdapter, previous)) return monitor.lastAdapterLimit;
-        return monitor.EffectiveAdapterLimit();
-    }
-
     Result Commit(LUID previous, bool automatic, UINT probedLimit) const {
         if (!AllFit(automatic, probedLimit)) return {STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED};
         // Saving the previous preference for rollback can allocate. Do it before changing limits.
@@ -253,8 +246,11 @@ private:
         for (auto* monitor : monitors) {
             if (!monitor) continue;
             monitor->failure = {};
-            monitor->pendingPreference = (!automatic || (recheck && monitor->assigned)) ? probedLimit : 0;
-            if (monitor->ChangeLimit(CurrentLimit(*monitor, previous, probedLimit))) changed = true;
+            // An assignment can start before recovery and report its GPU afterwards.
+            monitor->pendingPreference = (!automatic || recheck) ? probedLimit : 0;
+            monitor->failedPreference = recheck ? previous : LUID{};
+            const UINT limit = monitor->assigned ? monitor->EffectiveAdapterLimit() : probedLimit;
+            if (monitor->ChangeLimit(limit)) changed = true;
         }
         return {STATUS_SUCCESS, changed};
     }

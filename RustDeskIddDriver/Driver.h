@@ -206,7 +206,7 @@ private:
     bool assigned = false;
     struct GpuFailure { LUID gpu{}; bool pending = false, checking = false; } failure;
     UINT lastAdapterLimit = 0;
-    LUID lastAdapter{};
+    LUID lastAdapter{}, failedPreference{};
     std::vector<LUID> adapters;
     UINT pendingPreference = 0;
     UINT64 renderRevision = 0;

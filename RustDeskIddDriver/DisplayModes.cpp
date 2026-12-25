@@ -153,6 +153,7 @@ void Monitor::BeginRenderAssignment()
 {
     std::lock_guard<std::mutex> guard(renderLock);
     pendingPreference = 0;
+    failedPreference = {};
 }
 
 bool Monitor::ObserveRenderLevel(D3D_FEATURE_LEVEL level, LUID adapter)
@@ -172,6 +173,8 @@ bool Monitor::ObserveRenderLevel(D3D_FEATURE_LEVEL level, LUID adapter)
 
 UINT Monitor::EffectiveAdapterLimit() const
 {
+    // During recovery, a healthy chain keeps its actual limit until release.
+    if (!SameAdapter(failedPreference, {}) && !SameAdapter(lastAdapter, failedPreference)) return lastAdapterLimit;
     return pendingPreference ? (std::min)(lastAdapterLimit, pendingPreference) : lastAdapterLimit;
 }
 
@@ -228,10 +231,11 @@ ReplacementTargets Monitor::PrepareReplacement(TargetModes modes, LUID preferred
 {
     std::lock_guard<std::mutex> guard(renderLock);
     const bool hasAdapter = assigned && (lastAdapter.LowPart || lastAdapter.HighPart);
-    // Departure discards pending work. Rollback must honor a usable reduction already visible to queries.
-    const UINT rollbackLimit = requested.Fits(renderLimit) ? (std::min)(publishedLimit, renderLimit) : publishedLimit;
+    // Replacement ends the current chain, including on rollback. Apply its deferred reduction.
+    const UINT limit = pendingPreference ? (std::min)(renderLimit, pendingPreference) : renderLimit;
+    const UINT rollbackLimit = requested.Fits(limit) ? (std::min)(publishedLimit, limit) : publishedLimit;
     return {{rollbackLimit, requested, lastAdapter, adapters},
-            {assigned ? renderLimit : 0, std::move(modes), hasAdapter ? lastAdapter : preferred, adapters}};
+            {assigned ? limit : 0, std::move(modes), hasAdapter ? lastAdapter : preferred, adapters}};
 }
 
 NTSTATUS Monitor::SetTargets(const RenderChange* pending)
@@ -273,18 +277,18 @@ NTSTATUS Monitor::SetTargets(const RenderChange* pending)
 NTSTATUS Monitor::CommitTargets(RenderChange change)
 {
     std::lock_guard<std::mutex> guard(renderLock);
+    const bool released = renderRevision != change.revision && !renderLimit;
     const UINT currentLimit = renderLimit ? renderLimit : publishedLimit;
-    if (!requested.Fits(currentLimit)) {
-        // The new GPU cannot use any configured mode. Queue withdrawal or a later reassignment.
-        targets = requested.modes;
-        republishTargets = true;
-        modeWork->Enqueue();
-        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    if (!requested.Fits(released ? lastAdapterLimit : currentLimit)) {
+        // If the incompatible chain exits before withdrawal, keep a successful reduction and undo only an expansion.
+        republishTargets = change.limit > publishedLimit;
+        publishedLimit = (std::min)(publishedLimit, change.limit);
+        if (!released || republishTargets) modeWork->Enqueue();
+        return released ? STATUS_SUCCESS : STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     }
     republishTargets = false;
     const UINT previousLimit = std::exchange(publishedLimit, change.limit);
-    if (renderRevision != change.revision && !renderLimit && ChangeLimit(previousLimit))
-        modeWork->Enqueue();
+    if (released && ChangeLimit(previousLimit)) modeWork->Enqueue();
     return STATUS_SUCCESS;
 }
 } // namespace display

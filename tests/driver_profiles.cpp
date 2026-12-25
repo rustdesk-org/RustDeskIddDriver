@@ -3,6 +3,7 @@
 #include "../RustDeskIddApp/ProfileFile.h"
 #include "../RustDeskIddApp/ProfileReady.h"
 #include "driver_recovery.h"
+#include "driver_peer_recovery.h"
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -280,6 +281,11 @@ int main() {
 #else
                        CheckSdrFrames,
 #endif
+#ifndef RUSTDESK_IDD_DISABLE_GPU_RECOVERY
+                       display::test::CheckPeerRecovery,
+#endif
+                       display::test::CheckReleasedModeSubset, display::test::CheckIncompatibleRelease,
+                       display::test::CheckInterruptedPublication,
                        CheckDriverDevice, CheckProfileRollbackDuringReduction, display::test::CheckGpuRecovery}) check();
     puts("Driver profile tests passed");
 }

@@ -11,7 +11,9 @@
 #define IOCTL_IDD_SET_RENDER_ADAPTER IDD_PROFILE_IOCTL(0x801)
 #define IOCTL_IDD_QUERY_CURSOR IDD_PROFILE_IOCTL(0x802)
 #define IOCTL_IDD_QUERY_COLOR IDD_PROFILE_IOCTL(0x803)
-// CtlDisplayProfile with ENABLED and mode entries. Updates the named active monitor.
+// CtlDisplayProfile with mode entries for the named active monitor.
+// IOCTL_IDD_UPDATE_PROFILE_MODES and IOCTL_IDD_SESSION_MODES both require
+// Flags == IDD_PROFILE_ENABLED and preserve the monitor's HDR and cursor settings.
 #define IOCTL_IDD_UPDATE_PROFILE_MODES IDD_PROFILE_IOCTL(0x804)
 // CtlSessionProfile wraps a regular profile packet with a unique ID for this attachment.
 // An enabled session profile creates on an empty connector. Disabling or updating requires that ID.

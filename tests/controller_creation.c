@@ -3,6 +3,7 @@
 #define _UNICODE
 #include "../RustDeskIddApp/IddController.h"
 #include <assert.h>
+#include <conio.h>
 #include <stdlib.h>
 
 enum Completion { Cancelled, DuringClose, InFlight, Completed, CallbackFailed, CreateFailed, LifetimeFailed };
@@ -131,8 +132,83 @@ static void CheckCreation(enum Completion completion)
     assert(creationTest.eventCloses == 1 && creationTest.frees == 1);
 }
 
+static struct MenuTest {
+    const char* keys;
+    int deviceKey;
+    unsigned monitors, warnings;
+} menu;
+
+static int NextMenuKey(void)
+{
+    assert(*menu.keys);
+    return *menu.keys++;
+}
+
+static BOOL AddTestMonitor(const WCHAR* adapter, SessionMonitor* added)
+{
+    assert(adapter && wcscmp(adapter, L"adapter-B") == 0);
+    *added = (SessionMonitor){0};
+    wcscpy_s(added->AdapterId, ARRAYSIZE(added->AdapterId), adapter);
+    ++menu.monitors;
+    return TRUE;
+}
+
+static void CheckMenuWarning(const char* message)
+{
+    assert(strstr(message, "--adapter"));
+    ++menu.warnings;
+}
+
+// Drive the real menu without invoking installation, PnP or monitor IOCTLs.
+#define wmain RunTestMenu
+#define _getch NextMenuKey
+#define printf(...) ((void)0)
+#define puts(...) ((void)0)
+#define fputs(message, stream) CheckMenuWarning(message)
+#define InstallUpdate(...) (assert(0), FALSE)
+#define Uninstall(...) (assert(0), FALSE)
+#define DeviceCreateWithLifetime(mode, device) (menu.deviceKey = *(mode) == SWDeviceLifetimeHandle ? 'c' : 'C', TRUE)
+#define DeviceClose(device) (menu.deviceKey = 'd', TRUE)
+#define SwDeviceClose(...) assert(0)
+#define RunDisplayCommand(...) (assert(0), EXIT_FAILURE)
+#define PlugInProfile(connector, adapter, added) AddTestMonitor(adapter, added)
+#define DisconnectProfile(...) (assert(0), ERROR_INVALID_FUNCTION)
+#define UpdateProfileModes(...) assert(0)
+#include "../RustDeskIddApp/main.c"
+#undef UpdateProfileModes
+#undef DisconnectProfile
+#undef PlugInProfile
+#undef RunDisplayCommand
+#undef SwDeviceClose
+#undef DeviceClose
+#undef DeviceCreateWithLifetime
+#undef Uninstall
+#undef InstallUpdate
+#undef fputs
+#undef puts
+#undef printf
+#undef _getch
+#undef wmain
+
+static void CheckMenuSelection(char key)
+{
+    WCHAR* args[] = {L"RustDeskIddApp.exe", L"--adapter", L"adapter-B"};
+    const char selected[] = {'a', key, 'q', '\0'};
+    const char unselected[] = {key, 'q', '\0'};
+    menu = (struct MenuTest){selected};
+    assert(RunTestMenu(ARRAYSIZE(args), args) == EXIT_SUCCESS);
+    assert(!menu.deviceKey && menu.monitors == 1 && menu.warnings == 1 && !*menu.keys);
+
+    menu = (struct MenuTest){unselected};
+    assert(RunTestMenu(1, args) == EXIT_SUCCESS);
+    assert(menu.deviceKey == key && !menu.warnings && !*menu.keys);
+}
+
 void CheckControllerCreation(void)
 {
+    CheckMenuSelection('c');
+    CheckMenuSelection('C');
+    CheckMenuSelection('d');
     CheckCreation(Completed);
     CheckCreation(CallbackFailed);
     CheckCreation(CreateFailed);

@@ -110,20 +110,28 @@ static void AddSessionMonitor(MonitorSession* session, BOOL selectConnector, con
     }
 }
 
-int prompt_input()
+static int prompt_input(BOOL hasAdapterOption)
 {
     printf("Press  key                  execute:\n");
     printf("       1. 'q'               1. quit\n");
-    printf("       2. 'c'               2. create software device with lifetime \"SWDeviceLifetimeHandle\"\n");
-    printf("       3. 'C'               3. create software device with lifetime \"SWDeviceLifetimeParentPresent\"\n");
-    printf("       4. 'd'               4. destroy software device\n");
+    if (hasAdapterOption) {
+        printf("       2-4. 'c', 'C', 'd'   Default device commands disabled with --adapter\n");
+    } else {
+        printf("       2. 'c'               2. create software device with lifetime \"SWDeviceLifetimeHandle\"\n");
+        printf("       3. 'C'               3. create software device with lifetime \"SWDeviceLifetimeParentPresent\"\n");
+        printf("       4. 'd'               4. destroy software device\n");
+    }
     printf("       5. 'i'               5. install or update driver\n");
     printf("       6. 'u'               6. uninstall driver\n");
     printf("       7. 'a' / 'A'         7. plug in next monitor / choose connector\n");
     printf("       8. 'b'               8. plug out monitor\n");
     printf("       9. 'm'               9. update live monitor modes\n");
 
-    return _getch();
+    for (;;) {
+        const int key = _getch();
+        if (!hasAdapterOption || (key != 'c' && key != 'C' && key != 'd')) return key;
+        fputs("Restart without --adapter to manage the default software device.\n", stderr);
+    }
 }
 
 int __cdecl wmain(int argc, wchar_t* argv[])
@@ -153,7 +161,7 @@ int __cdecl wmain(int argc, wchar_t* argv[])
     _sntprintf_s(infFullPath, sizeof(infFullPath) / sizeof(infFullPath[0]), _TRUNCATE, _T("%s\\%s"), exePath, infPath);
 
     int key;
-    while ((key = prompt_input()) != 'q') {
+    while ((key = prompt_input(hasAdapterOption)) != 'q') {
         BOOL rebootRequired = FALSE;
         const BOOL needsMonitor = key == 'b' || key == 'm';
         if ((needsMonitor || key == 'a' || key == 'A') && !RefreshSession(&session)) continue;

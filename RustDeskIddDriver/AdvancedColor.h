@@ -54,6 +54,7 @@ private:
 private:
     std::mutex lock;
     UINT64 generation = 0;
+    bool pathInactive = false; // A frame can precede the first mode commit.
     LUID renderAdapterLuid{};
     CtlColorState state{};
     std::vector<BYTE> gamma;

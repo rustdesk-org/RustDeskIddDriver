@@ -168,10 +168,7 @@ NTSTATUS Device::ChangeModes(UINT index, Modes modes)
 struct RenderPreference {
     GpuCheck recheck;
     Monitor* monitors[IDD_MAX_CONNECTORS]{};
-    struct Result {
-        NTSTATUS status;
-        bool changed = false;
-    };
+    struct Result { NTSTATUS status; bool changed = false; };
 
     Result Apply(LUID previous, LUID preferred, RenderLimitProbe probe) const {
         const bool automatic = SameAdapter(preferred, {});
@@ -234,7 +231,6 @@ private:
     bool AllFit(bool automatic, UINT probedLimit) const {
         for (const auto* monitor : monitors) {
             if (!monitor) continue;
-            // Recovery can recreate every chain, including those still bound to the failed GPU.
             if (recheck && !monitor->RequestedTargets().Fits(probedLimit)) return false;
             const UINT limit = automatic && monitor->assigned ? monitor->lastAdapterLimit : probedLimit;
             if (!monitor->RequestedTargets().Fits(limit)) return false;
@@ -242,19 +238,23 @@ private:
         return true;
     }
 
+    UINT CurrentLimit(const Monitor& monitor, LUID previous, UINT probedLimit) const {
+        if (!monitor.assigned) return probedLimit;
+        // A healthy chain keeps its actual limit until release during recovery.
+        if (recheck && !SameAdapter(monitor.lastAdapter, previous)) return monitor.lastAdapterLimit;
+        return monitor.EffectiveAdapterLimit();
+    }
+
     Result Commit(LUID previous, bool automatic, UINT probedLimit) const {
         if (!AllFit(automatic, probedLimit)) return {STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED};
         // Saving the previous preference for rollback can allocate. Do it before changing limits.
-        for (auto* monitor : monitors)
-            if (monitor) monitor->RememberAdapter(previous);
+        for (auto* monitor : monitors) if (monitor) monitor->RememberAdapter(previous);
         bool changed = false;
         for (auto* monitor : monitors) {
             if (!monitor) continue;
             monitor->failure = {};
-            // A common limit only applies until Windows supplies the actual adapter.
-            monitor->pendingPreference = automatic ? 0 : probedLimit;
-            const UINT limit = monitor->assigned ? monitor->EffectiveAdapterLimit() : probedLimit;
-            if (monitor->ChangeLimit(limit)) changed = true;
+            monitor->pendingPreference = (!automatic || (recheck && monitor->assigned)) ? probedLimit : 0;
+            if (monitor->ChangeLimit(CurrentLimit(*monitor, previous, probedLimit))) changed = true;
         }
         return {STATUS_SUCCESS, changed};
     }

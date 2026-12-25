@@ -47,6 +47,7 @@ static_assert(IDD_GAMMA_TRANSFORM == IDDCX_GAMMARAMP_TYPE_3x4_COLORSPACE_TRANSFO
 void ColorOutput::Frame(const IDDCX_METADATA2& frame)
 {
     std::lock_guard<std::mutex> guard(lock);
+    if (pathInactive) return;
     const auto previous = state;
     state.FrameAvailable = TRUE;
     state.PresentationFrameNumber = frame.PresentationFrameNumber;
@@ -124,14 +125,15 @@ void ColorOutput::Commit(const IDDCX_PATH2& path)
 void ColorOutput::Commit(UINT space, UINT bits)
 {
     std::lock_guard<std::mutex> guard(lock);
-    const bool invalidateFrame = !space && state.FrameAvailable;
+    pathInactive = !space;
+    const bool invalidateFrame = pathInactive && state.FrameAvailable;
     if (!invalidateFrame && state.WireColorSpace == space && state.WireRgbBits == bits) return;
     ++generation;
     state.WireColorSpace = space;
     state.WireRgbBits = bits;
     state.FrameAvailable = FALSE;
     // The first frame after a format change can still say UNCHANGED on the same swap chain.
-    if (!space) state.HasHdr10Metadata = FALSE;
+    if (pathInactive) state.HasHdr10Metadata = FALSE;
 }
 
 } // namespace display

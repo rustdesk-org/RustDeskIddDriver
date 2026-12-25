@@ -21,6 +21,7 @@ HRESULT ColorOutput::Acquire(IDDCX_SWAPCHAIN chain, AcquiredFrame& frame)
     if (SUCCEEDED(hr)) {
         frame.Attach(out.MetaData.pSurface, out.MetaData.PresentationFrameNumber);
         std::lock_guard<std::mutex> guard(lock);
+        if (pathInactive) return hr;
         if (!state.FrameAvailable) ++generation;
         state.FrameAvailable = TRUE;
         state.PresentationFrameNumber = out.MetaData.PresentationFrameNumber;

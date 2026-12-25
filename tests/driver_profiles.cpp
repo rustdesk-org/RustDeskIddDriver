@@ -11,6 +11,7 @@
 extern "C" void CheckControllerCreation();
 using namespace display;
 void CheckDriverDevice();
+void CheckSdrFrames();
 static const GUID ScreenId = {0xc26c0a51, 0xa356, 0x4d96, {0xac, 0xd5, 0xdd, 0x62, 0x4a, 0x0a, 0x2b, 0xe9}};
 static std::vector<BYTE> Packet(UINT flags, const Modes& modes, UINT connector = 0) {
     return profiles::Packet({{IDD_PROFILE_VERSION, connector, ScreenId, flags}, modes});
@@ -114,6 +115,37 @@ static void CheckRenderLimits() {
     assert(CommonRenderLimit(next, limit) == S_OK && limit == 4096);
     gpus[1].status = gpus[2].status = DXGI_ERROR_UNSUPPORTED;
     assert(CommonRenderLimit(next, limit) == DXGI_ERROR_DEVICE_REMOVED);
+}
+
+static void CheckProfileRollbackDuringReduction() {
+    test::Framework fx;
+    test::TestDevice device(fx, test::WideLimit);
+    test::Packet profile(1);
+    constexpr CtlDisplayMode ultraHd{3840, 2160, 60, 1};
+    profile.modes[1] = profile.modes[0];
+    profile.modes[0] = ultraHd;
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    const LUID limited{MinimumTextureDimension};
+    assert(NT_SUCCESS(device.SelectGpu(limited)));
+    fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_9_1, limited);
+    fx.monitor.instance->ReleaseRenderAssignment();
+    RenderChange change{};
+    assert(fx.monitor.instance->PendingRenderChange(change) && change.limit == MinimumTextureDimension);
+
+    auto replacement = profile;
+    replacement.header.Profile.Flags |= IDD_PROFILE_CURSOR;
+    fx.rejectArrival = true;
+    assert(replacement.Send(device, IOCTL_IDD_APPLY_PROFILE) == STATUS_UNSUCCESSFUL);
+    assert(fx.monitor.instance && SameModes(*fx.arrivalModes, {profile.modes[1]}));
+    fx.DrainModeWork(device, fx.modeEnqueues.load());
+    auto& restored = *fx.monitor.instance;
+    test::CheckPublishedTargets(restored, MinimumTextureDimension, {profile.modes[1]});
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)) && fx.monitor.instance == &restored);
+    test::CheckPublishedTargets(restored, MinimumTextureDimension, {profile.modes[1]});
+    assert(restored.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {test::WideLimit}));
+    fx.DrainModeWork(device, 1);
+    test::CheckPublishedTargets(restored, test::WideLimit, restored.profile->modes);
+    assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
 }
 
 static void CheckPreferredEdid() {
@@ -228,6 +260,7 @@ static void CheckVersionGate() {
     assert(config.Size == sizes[INDEX_IDD_CX_CLIENT_CONFIG] && config.Size < sizeof(config));
     assert(IDD_IS_FUNCTION_AVAILABLE(IddCxMonitorSetupHardwareCursor) && !AdvancedColorAvailable());
     CheckDriverDevice();
+    CheckSdrFrames();
     IddFunctionCount = IddFunctionTableNumEntries;
     assert(!AdvancedColorAvailable()); // The old callback structure still excludes advanced color.
     sizes[INDEX_IDD_CX_CLIENT_CONFIG] = sizeof(config);
@@ -244,7 +277,9 @@ int main() {
                        CheckControllerCreation, CheckRenderLimits, CheckCursorSetup, CheckCursor,
 #if IDDCX_VERSION_MINOR >= 10
                        CheckVersionGate, CheckHdrMetadata,
+#else
+                       CheckSdrFrames,
 #endif
-                       CheckDriverDevice, display::test::CheckGpuRecovery}) check();
+                       CheckDriverDevice, CheckProfileRollbackDuringReduction, display::test::CheckGpuRecovery}) check();
     puts("Driver profile tests passed");
 }

@@ -195,8 +195,10 @@ void Monitor::ReleaseRenderAssignment()
     std::lock_guard<std::mutex> guard(renderLock);
     if (!assigned) return;
     assigned = false;
-    // Without a pending preference, retain the capability published before unassignment.
-    if (ChangeLimit(pendingPreference) && !withdrawing) modeWork->Enqueue();
+    // A chain can exit before its smaller, usable mode list finishes publishing.
+    const bool keepReduction = !pendingPreference && renderLimit < publishedLimit && requested.Fits(renderLimit);
+    const UINT limit = keepReduction ? renderLimit : pendingPreference;
+    if (ChangeLimit(limit) && !withdrawing) modeWork->Enqueue();
 }
 
 bool Monitor::BeginWithdrawal(RenderChange change)
@@ -226,7 +228,9 @@ ReplacementTargets Monitor::PrepareReplacement(TargetModes modes, LUID preferred
 {
     std::lock_guard<std::mutex> guard(renderLock);
     const bool hasAdapter = assigned && (lastAdapter.LowPart || lastAdapter.HighPart);
-    return {{publishedLimit, requested, lastAdapter, adapters},
+    // Departure discards pending work. Rollback must honor a usable reduction already visible to queries.
+    const UINT rollbackLimit = requested.Fits(renderLimit) ? (std::min)(publishedLimit, renderLimit) : publishedLimit;
+    return {{rollbackLimit, requested, lastAdapter, adapters},
             {assigned ? renderLimit : 0, std::move(modes), hasAdapter ? lastAdapter : preferred, adapters}};
 }
 

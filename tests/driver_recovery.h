@@ -186,7 +186,90 @@ inline void CheckContinuousFailureDuringProbe() {
     assert(fx.checks == 1 && fx.automaticProbes == 1 && !fx.modeEnqueues);
 }
 
+enum class ReleasePoint { Before, During, After };
+
+inline void CheckPublishedTargets(const Monitor& monitor, UINT limit, const Modes& expected) {
+    RenderChange pending{};
+    assert(monitor.QueryTargets().limit == limit);
+    assert(SameModes(*monitor.Targets(), expected));
+    assert(!monitor.PendingRenderChange(pending));
+}
+
+inline void CheckSelectedGpuRelease(ReleasePoint point) {
+    Framework fx;
+    TestDevice device(fx, WideLimit);
+    Packet profile(1);
+    constexpr CtlDisplayMode ultraHd{3840, 2160, 60, 1};
+    profile.modes[1] = profile.modes[0];
+    profile.modes[0] = ultraHd;
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    auto& monitor = *fx.monitor.instance;
+    monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    const LUID limited{MinimumTextureDimension, LONG_MAX};
+    assert(NT_SUCCESS(device.SelectGpu(limited)));
+
+    // Start the real assignment, then simulate a successful retry on the smaller GPU.
+    IDARG_IN_SETSWAPCHAIN input{};
+    input.RenderAdapterLuid = limited;
+    assert(AssignSwapChain(monitor.handle, &input) == STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN);
+    monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_9_1, limited);
+    assert(monitor.QueryTargets().limit == MinimumTextureDimension && fx.modeEnqueues);
+    if (point == ReleasePoint::Before) monitor.ReleaseRenderAssignment();
+    if (point == ReleasePoint::During) fx.onUpdate = [](Monitor& m) { m.ReleaseRenderAssignment(); };
+    fx.DrainModeWork(device, fx.modeEnqueues.load());
+    if (point == ReleasePoint::After) monitor.ReleaseRenderAssignment();
+    if (fx.modeEnqueues) fx.DrainModeWork(device, 1);
+    assert(!fx.onUpdate && !fx.modeEnqueues && !monitor.AssignedLimit());
+    CheckPublishedTargets(monitor, MinimumTextureDimension, {profile.modes[1]});
+    for (auto code : {IOCTL_IDD_APPLY_PROFILE, IOCTL_IDD_UPDATE_PROFILE_MODES}) {
+        assert(NT_SUCCESS(profile.Send(device, code)) && fx.monitor.instance == &monitor);
+        CheckPublishedTargets(monitor, MinimumTextureDimension, {profile.modes[1]});
+    }
+
+    assert(monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit}));
+    fx.DrainModeWork(device, 1);
+    assert(SameModes(*monitor.Targets(), monitor.profile->modes));
+    assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+}
+
+inline void CheckRecoveryPeer(ReleasePoint point, LUID adapter) {
+    RecoveryTest fx;
+    const auto peer = WideProfile(1, false);
+    assert(NT_SUCCESS(peer.Send(fx.device, IOCTL_IDD_APPLY_PROFILE)));
+    auto& monitor = *fx.secondMonitor.instance;
+    monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, adapter);
+    if (point == ReleasePoint::Before) monitor.ReleaseRenderAssignment();
+    if (point == ReleasePoint::During) fx.onUpdate = [](Monitor&) {
+        Framework::Get(IddDriverGlobals).secondMonitor.instance->ReleaseRenderAssignment();
+    };
+    fx.FailAssignment();
+    fx.Recheck();
+    if (point == ReleasePoint::After) {
+        if (SameAdapter(adapter, MissingGpu)) CheckPublishedTargets(monitor, CommonLimit, {peer.modes[1]});
+        else CheckPublishedTargets(monitor, WideLimit, monitor.profile->modes);
+        monitor.ReleaseRenderAssignment();
+    }
+    assert(monitor.QueryTargets().limit == CommonLimit);
+    if (fx.modeEnqueues) fx.DrainModeWork(fx.device, 1);
+    assert(!fx.onUpdate && !fx.modeEnqueues && !monitor.AssignedLimit());
+    assert(SameAdapter(fx.preferredGpu, {}) && fx.monitor.instance->Targets()->size() == 1);
+    CheckPublishedTargets(monitor, CommonLimit, {peer.modes[1]});
+    // Starting a new assignment clears the deferred limit. The failed bind and the wider retry each queue work.
+    fx.FailAssignment(fx.secondMonitor);
+    assert(monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit}));
+    fx.DrainModeWork(fx.device, 2);
+    CheckPublishedTargets(monitor, WideLimit, monitor.profile->modes);
+    assert(NT_SUCCESS(peer.Disabled().Send(fx.device, IOCTL_IDD_APPLY_PROFILE)));
+}
+
 inline void CheckGpuRecovery() {
+    for (auto point : {ReleasePoint::Before, ReleasePoint::During, ReleasePoint::After}) {
+        CheckSelectedGpuRelease(point);
+#ifndef RUSTDESK_IDD_DISABLE_GPU_RECOVERY
+        CheckRecoveryPeer(point, MissingGpu);
+        CheckRecoveryPeer(point, {WideLimit});
+#endif
+    }
     for (HRESULT failure : {DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_DEVICE_REMOVED,
                             DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR})
         CheckFailedPreference(failure);

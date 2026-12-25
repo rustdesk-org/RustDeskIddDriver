@@ -2,9 +2,38 @@
 #include <cassert>
 #include <cstring>
 
-#if IDDCX_VERSION_MINOR >= 10
 using namespace display;
 
+void CheckSdrFrames() {
+    assert(!AdvancedColorAvailable());
+    static constexpr UINT frameNumber = 42;
+    auto& acquire = IddFunctions[IddCxSwapChainReleaseAndAcquireBufferTableIndex];
+    const auto previous = acquire;
+    acquire = reinterpret_cast<PFN_IDD_CX>(
+        +[](PIDD_DRIVER_GLOBALS, IDDCX_SWAPCHAIN, IDARG_OUT_RELEASEANDACQUIREBUFFER* out) {
+            out->MetaData.PresentationFrameNumber = frameNumber;
+            return S_OK;
+        });
+    ColorOutput color;
+    const auto available = [&] {
+        AcquiredFrame frame;
+        assert(color.Acquire(reinterpret_cast<IDDCX_SWAPCHAIN>(&color), frame) == S_OK);
+        assert(frame.presentationFrameNumber == frameNumber);
+        CtlColorState state{};
+        OutputBuffer buffer{reinterpret_cast<BYTE*>(&state), sizeof(state)};
+        assert(NT_SUCCESS(color.Read(buffer)));
+        return state.FrameAvailable;
+    };
+    color.Commit(IDD_WIRE_SDR, IDD_WIRE_8BPC);
+    assert(available());
+    color.Commit(0, 0);
+    assert(!available());
+    color.Commit(IDD_WIRE_SDR, IDD_WIRE_8BPC);
+    assert(available());
+    acquire = previous;
+}
+
+#if IDDCX_VERSION_MINOR >= 10
 namespace {
 constexpr USHORT InitialDefault = 1000;
 constexpr USHORT UpdatedDefault = 2000;
@@ -88,19 +117,46 @@ void CheckFormatChange() {
     assert(ReadColor(color).Generation > stopped.Generation);
     color.Frame(unchanged);
     assert(!ReadColor(color).Color.HasHdr10Metadata);
+}
 
-    // A frame arriving between two inactive commits still needs to be invalidated.
+void CheckInactiveFrames() {
+    ColorOutput color;
+    auto frame = NewHdrFrame();
+    const IDDCX_PATH2 inactive{sizeof(IDDCX_PATH2)};
+    color.Frame(frame);
+    assert(ReadColor(color).Color.HasHdr10Metadata);
+    color.Commit(HdrPath);
+    color.Frame(frame);
     color.Commit(inactive);
+    const auto stopped = ReadColor(color);
     color.Frame(frame);
     const auto late = ReadColor(color);
+    assert(!late.Color.FrameAvailable && !late.Color.HasHdr10Metadata);
+    assert(late.Generation == stopped.Generation);
+
+    // Reactivate without a second inactive commit or a swap-chain reset.
+    color.Commit(SdrPath);
+    frame.Hdr10FrameMetaData.Type = IDDCX_HDR10_FRAME_METADATA_TYPE_UNCHANGED;
+    frame.SurfaceColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    color.Frame(frame);
+    const auto resumed = ReadColor(color);
+    assert(resumed.Color.FrameAvailable && !resumed.Color.HasHdr10Metadata);
     color.Commit(inactive);
-    const auto cleared = ReadColor(color);
-    assert(cleared.Generation > late.Generation && !cleared.Color.FrameAvailable);
+    color.Frame(NewHdrFrame());
+    const auto before = ReadColor(color);
+    color.Commit(inactive);
+    assert(ReadColor(color).Generation == before.Generation);
+
+    ColorOutput initiallyInactive;
+    initiallyInactive.Commit(inactive);
+    initiallyInactive.Frame(NewHdrFrame());
+    assert(!ReadColor(initiallyInactive).Color.FrameAvailable);
 }
 } // namespace
 
 void CheckHdrMetadata() {
     CheckFormatChange();
+    CheckInactiveFrames();
     ColorOutput color;
     color.Commit(HdrPath);
     IDDCX_HDR10_METADATA hdr{};

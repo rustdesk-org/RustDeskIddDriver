@@ -116,21 +116,26 @@ static int prompt_input(BOOL hasAdapterOption)
     printf("       1. 'q'               1. quit\n");
     if (hasAdapterOption) {
         printf("       2-4. 'c', 'C', 'd'   Default device commands disabled with --adapter\n");
+        printf("       5-6. 'i', 'u'        System-wide driver commands disabled with --adapter\n");
     } else {
         printf("       2. 'c'               2. create software device with lifetime \"SWDeviceLifetimeHandle\"\n");
         printf("       3. 'C'               3. create software device with lifetime \"SWDeviceLifetimeParentPresent\"\n");
         printf("       4. 'd'               4. destroy software device\n");
+        printf("       5. 'i'               5. install or update driver\n");
+        printf("       6. 'u'               6. uninstall driver\n");
     }
-    printf("       5. 'i'               5. install or update driver\n");
-    printf("       6. 'u'               6. uninstall driver\n");
     printf("       7. 'a' / 'A'         7. plug in next monitor / choose connector\n");
     printf("       8. 'b'               8. plug out monitor\n");
     printf("       9. 'm'               9. update live monitor modes\n");
 
     for (;;) {
         const int key = _getch();
-        if (!hasAdapterOption || (key != 'c' && key != 'C' && key != 'd')) return key;
-        fputs("Restart without --adapter to manage the default software device.\n", stderr);
+        if (!hasAdapterOption) return key;
+        if (key == 'c' || key == 'C' || key == 'd')
+            fputs("Restart without --adapter to manage the default software device.\n", stderr);
+        else if (key == 'i' || key == 'u')
+            fputs("Restart without --adapter to install, update or uninstall the system-wide driver.\n", stderr);
+        else return key;
     }
 }
 

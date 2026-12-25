@@ -130,6 +130,66 @@ inline void CheckInterruptedPublication() {
             CheckInterruptedChange(change, chain);
 }
 
+enum class ReplacementChange { Modes, Profile, Cursor, Rollback };
+
+inline CtlConnectorState ReadConnectorState(Device& device, UINT index) {
+    CtlConnectorState state{};
+    OutputBuffer out{reinterpret_cast<BYTE*>(&state), sizeof(state)};
+    assert(NT_SUCCESS(device.Control(IOCTL_IDD_QUERY_CONNECTOR, {&index, sizeof(index)}, out)));
+    assert(out.used == sizeof(state));
+    return state;
+}
+
+inline void CheckReplacementReport(ReplacementChange change, bool duringProbe) {
+    Framework fx;
+    // Windows can bind the current chain to a smaller GPU while the preferred GPU is being measured.
+    Device device(reinterpret_cast<WDFDEVICE>(&fx.deviceContext), [](LUID gpu, UINT& limit) {
+        const auto status = TestRenderLimit(gpu, limit);
+        auto* monitor = Framework::Get(IddDriverGlobals).monitor.instance;
+        if (monitor && !monitor->AssignedLimit())
+            monitor->ObserveRenderLevel(D3D_FEATURE_LEVEL_9_1, {MinimumTextureDimension});
+        return status;
+    });
+    assert(NT_SUCCESS(device.InitAdapter()));
+    LUID preferred{WideLimit};
+    OutputBuffer unused{};
+    assert(NT_SUCCESS(device.Control(IOCTL_IDD_SET_RENDER_ADAPTER, {&preferred, sizeof(preferred)}, unused)));
+    Packet original(1);
+    original.modes[1] = original.modes[0];
+    original.modes[0] = {3840, 2160, 60, 1};
+    assert(NT_SUCCESS(original.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    const auto before = ReadConnectorState(device, original.header.Profile.ConnectorIndex);
+    if (!duringProbe) fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_9_1, {MinimumTextureDimension});
+
+    auto next = original;
+    const bool removeFallback = change == ReplacementChange::Modes || change == ReplacementChange::Profile;
+    if (removeFallback) next.header.Profile.ModeCount = 1;
+    else next.header.Profile.Flags |= IDD_PROFILE_CURSOR;
+    fx.rejectArrival = change == ReplacementChange::Rollback;
+    const auto code = change == ReplacementChange::Modes ? IOCTL_IDD_UPDATE_PROFILE_MODES : IOCTL_IDD_APPLY_PROFILE;
+    const auto status = next.Send(device, code);
+    const auto after = ReadConnectorState(device, next.header.Profile.ConnectorIndex);
+    assert(IsEqualGUID(before.ContainerId, after.ContainerId));
+    if (removeFallback) {
+        assert(status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+        assert(after.Arrival == before.Arrival && fx.monitor.instance->AssignedLimit() == MinimumTextureDimension);
+    } else {
+        assert(status == (change == ReplacementChange::Rollback ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS));
+        assert(after.Arrival == before.Arrival + 1);
+        assert(fx.monitor.instance->profile->Cursor() == (change == ReplacementChange::Cursor));
+        assert(SameModes(*fx.arrivalModes, {original.modes[1]}));
+    }
+    fx.DrainModeWork(device, 1);
+    CheckPublishedTargets(*fx.monitor.instance, MinimumTextureDimension, {original.modes[1]});
+    assert(NT_SUCCESS(original.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+}
+
+inline void CheckReplacementProbe() {
+    for (auto change : {ReplacementChange::Modes, ReplacementChange::Profile,
+                        ReplacementChange::Cursor, ReplacementChange::Rollback})
+        for (bool during : {false, true}) CheckReplacementReport(change, during);
+}
+
 enum class PeerUpdate { Cursor, Rollback, WideOnly };
 
 inline void CheckPeerUpdate(PeerUpdate update) {

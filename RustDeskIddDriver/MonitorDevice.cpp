@@ -104,7 +104,10 @@ NTSTATUS Device::Replace(UINT index, ProfilePtr next)
     auto targets = monitor.PrepareReplacement(ProfileTargets(next), preferredGpu);
     if (!targets.next.limit) {
         const NTSTATUS probe = InitialLimit(targets.next);
-        if (!NT_SUCCESS(probe)) return probe;
+        // A binding that finished during the probe takes precedence for both replacement and rollback.
+        auto current = monitor.PrepareReplacement(targets.next.requested, preferredGpu);
+        if (current.next.limit) targets = std::move(current);
+        else if (!NT_SUCCESS(probe)) return probe;
     }
     if (!targets.next.requested.Fits(targets.next.limit)) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     auto& directory = Descriptors();

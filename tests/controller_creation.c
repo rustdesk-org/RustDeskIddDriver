@@ -165,8 +165,8 @@ static void CheckMenuWarning(const char* message)
 #define printf(...) ((void)0)
 #define puts(...) ((void)0)
 #define fputs(message, stream) CheckMenuWarning(message)
-#define InstallUpdate(...) (assert(0), FALSE)
-#define Uninstall(...) (assert(0), FALSE)
+#define InstallUpdate(...) (menu.deviceKey = 'i', TRUE)
+#define Uninstall(...) (menu.deviceKey = 'u', TRUE)
 #define DeviceCreateWithLifetime(mode, device) (menu.deviceKey = *(mode) == SWDeviceLifetimeHandle ? 'c' : 'C', TRUE)
 #define DeviceClose(device) (menu.deviceKey = 'd', TRUE)
 #define SwDeviceClose(...) assert(0)
@@ -209,6 +209,8 @@ void CheckControllerCreation(void)
     CheckMenuSelection('c');
     CheckMenuSelection('C');
     CheckMenuSelection('d');
+    CheckMenuSelection('i');
+    CheckMenuSelection('u');
     CheckCreation(Completed);
     CheckCreation(CallbackFailed);
     CheckCreation(CreateFailed);

@@ -285,7 +285,7 @@ int main() {
                        display::test::CheckPeerRecovery,
 #endif
                        display::test::CheckReleasedModeSubset, display::test::CheckIncompatibleRelease,
-                       display::test::CheckInterruptedPublication,
+                       display::test::CheckInterruptedPublication, display::test::CheckReplacementProbe,
                        CheckDriverDevice, CheckProfileRollbackDuringReduction, display::test::CheckGpuRecovery}) check();
     puts("Driver profile tests passed");
 }

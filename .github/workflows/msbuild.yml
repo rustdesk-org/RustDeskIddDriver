@@ -48,9 +48,15 @@ jobs:
         run: |
           $install = vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           & "$install/Common7/Tools/Launch-VsDevShell.ps1" -Arch ${{ matrix.compiler }} -HostArch amd64 -SkipAutomaticLocation
-          & ./tests/run-driver-tests.ps1 -SdkVersion $env:WINDOWS_SDK -BuildOnly
           New-Item -ItemType Directory bundle | Out-Null
-          Copy-Item "tests/build/$env:ARCH/iddcx-1.10/driver_profiles.exe" bundle
+          foreach ($minor in 4, 10) {
+            foreach ($manual in $false, $true) {
+              & ./tests/run-driver-tests.ps1 -SdkVersion $env:WINDOWS_SDK -IddMinor $minor -DisableGpuRecovery:$manual -BuildOnly
+              $suite = "iddcx-1.$minor"
+              if ($manual) { $suite += '-manual-gpu' }
+              Copy-Item "tests/build/$env:ARCH/$suite/driver_profiles.exe" "bundle/$suite.exe"
+            }
+          }
           $env:VCToolsVersion.Trim() | Set-Content bundle/compiler.txt
 
       - name: Package driver and controller
@@ -98,7 +104,11 @@ jobs:
         run: |
           if ($env:RUNNER_ARCH -ne $env:ARCH) { throw "Expected $env:ARCH runner, got $env:RUNNER_ARCH" }
           $toolset = (Get-Content -Raw bundle/compiler.txt).Trim()
-          python tests/release_package.py "bundle/RustDeskIddDriver_$env:ARCH.zip" $env:ARCH $toolset --driver-tests bundle/driver_profiles.exe
+          $tests = foreach ($minor in 4, 10) {
+            "bundle/iddcx-1.$minor.exe"
+            "bundle/iddcx-1.$minor-manual-gpu.exe"
+          }
+          python tests/release_package.py "bundle/RustDeskIddDriver_$env:ARCH.zip" $env:ARCH $toolset --driver-tests @tests
 
   publish:
     if: github.event_name != 'pull_request'

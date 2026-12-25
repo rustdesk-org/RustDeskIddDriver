@@ -109,10 +109,11 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=pathlib.Path)
     parser.add_argument("platform", choices=PE_MACHINES)
     parser.add_argument("compiler_version")
-    parser.add_argument("--driver-tests", type=pathlib.Path)
+    parser.add_argument("--driver-tests", type=pathlib.Path, nargs="+", default=[])
     args = parser.parse_args()
     verify(args.archive, args.platform, args.compiler_version)
-    if args.driver_tests:
-        with args.driver_tests.open("rb") as image:
-            require_machine(image, args.platform, args.driver_tests.name)
-        subprocess.run([str(args.driver_tests.resolve())], check=True, timeout=60)
+    for test in args.driver_tests:
+        with test.open("rb") as image:
+            require_machine(image, args.platform, test.name)
+        print(f"Running {test.name}", flush=True)
+        subprocess.run([str(test.resolve())], check=True, timeout=60)

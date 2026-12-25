@@ -2,6 +2,7 @@
 #include "../RustDeskIddDriver/Driver.h"
 #include "../RustDeskIddApp/ProfileFile.h"
 #include "../RustDeskIddApp/ProfileReady.h"
+#include "driver_recovery.h"
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -244,6 +245,6 @@ int main() {
 #if IDDCX_VERSION_MINOR >= 10
                        CheckVersionGate, CheckHdrMetadata,
 #endif
-                       CheckDriverDevice}) check();
+                       CheckDriverDevice, display::test::CheckGpuRecovery}) check();
     puts("Driver profile tests passed");
 }

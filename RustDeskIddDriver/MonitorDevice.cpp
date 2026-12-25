@@ -1,13 +1,9 @@
 #include "Driver.h"
 #include <array>
+#include <utility>
 #include "MonitorDevice.tmh"
 
 namespace display {
-Device::~Device()
-{
-    ReleaseAdapter();
-}
-
 static NTSTATUS CreateMonitor(IDDCX_ADAPTER adapter, const Profile& profile, IDDCX_MONITOR& handle)
 {
     WDF_OBJECT_ATTRIBUTES attr;
@@ -170,6 +166,7 @@ NTSTATUS Device::ChangeModes(UINT index, Modes modes)
 }
 
 struct RenderPreference {
+    GpuCheck recheck;
     Monitor* monitors[IDD_MAX_CONNECTORS]{};
     struct Result {
         NTSTATUS status;
@@ -178,7 +175,10 @@ struct RenderPreference {
 
     Result Apply(LUID previous, LUID preferred, RenderLimitProbe probe) const {
         const bool automatic = SameAdapter(preferred, {});
-        if (automatic) {
+        if (recheck) {
+            const NTSTATUS status = Recheck(previous);
+            if (!NT_SUCCESS(status)) return {status};
+        } else if (automatic) {
             const auto locks = LockAll();
             if (AllAssigned()) return Commit(previous, automatic, 0);
         }
@@ -186,6 +186,7 @@ struct RenderPreference {
         UINT limit{};
         const NTSTATUS status = probe(preferred, limit);
         const auto locks = LockAll();
+        if (recheck && !FailedOn(previous, false)) return {STATUS_CANCELLED};
         if (!NT_SUCCESS(status) && (!automatic || !AllAssigned())) return {status};
         return Commit(previous, automatic, limit);
     }
@@ -206,9 +207,35 @@ private:
         return true;
     }
 
+    bool FailedOn(LUID gpu, bool consume) const {
+        bool failed = false;
+        for (auto* monitor : monitors) {
+            if (!monitor) continue;
+            auto& report = monitor->failure;
+            // Device::controls serializes checks. New failures must wait for their own check.
+            if (consume) report.checking = std::exchange(report.pending, false);
+            if (report.checking && SameAdapter(report.gpu, gpu)) failed = true;
+        }
+        return failed;
+    }
+
+    NTSTATUS Recheck(LUID gpu) const {
+        {
+            const auto locks = LockAll();
+            if (!FailedOn(gpu, true)) return STATUS_CANCELLED;
+        }
+        const HRESULT hr = recheck(gpu);
+        if (hr == DXGI_ERROR_NOT_FOUND || hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_DEVICE_REMOVED ||
+            hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR)
+            return STATUS_SUCCESS;
+        return SUCCEEDED(hr) ? STATUS_CANCELLED : STATUS_UNSUCCESSFUL;
+    }
+
     bool AllFit(bool automatic, UINT probedLimit) const {
         for (const auto* monitor : monitors) {
             if (!monitor) continue;
+            // Recovery can recreate every chain, including those still bound to the failed GPU.
+            if (recheck && !monitor->RequestedTargets().Fits(probedLimit)) return false;
             const UINT limit = automatic && monitor->assigned ? monitor->lastAdapterLimit : probedLimit;
             if (!monitor->RequestedTargets().Fits(limit)) return false;
         }
@@ -223,6 +250,7 @@ private:
         bool changed = false;
         for (auto* monitor : monitors) {
             if (!monitor) continue;
+            monitor->failure = {};
             // A common limit only applies until Windows supplies the actual adapter.
             monitor->pendingPreference = automatic ? 0 : probedLimit;
             const UINT limit = monitor->assigned ? monitor->EffectiveAdapterLimit() : probedLimit;
@@ -232,11 +260,11 @@ private:
     }
 };
 
-NTSTATUS Device::SetGpu(LUID luid)
+NTSTATUS Device::SetGpu(LUID luid, GpuCheck recheck)
 {
     if (!IDD_IS_FUNCTION_AVAILABLE(IddCxAdapterSetRenderAdapter)) return STATUS_NOT_SUPPORTED;
     if (SameAdapter(luid, preferredGpu)) return STATUS_SUCCESS;
-    RenderPreference preference;
+    RenderPreference preference{recheck};
     for (UINT i = 0; i < IDD_MAX_CONNECTORS; ++i)
         if (slots[i].handle) preference.monitors[i] = &GetMonitor(slots[i].handle);
     const auto result = preference.Apply(preferredGpu, luid, probeLimit);
@@ -245,15 +273,8 @@ NTSTATUS Device::SetGpu(LUID luid)
     input.PreferredRenderAdapter = luid;
     preferredGpu = luid;
     IddCxAdapterSetRenderAdapter(adapter, &input);
-    if (result.changed) modeWork->Enqueue();
+    if (result.changed && !recheck) modeWork->Enqueue();
     return STATUS_SUCCESS;
-}
-
-static bool RetryRenderUpdate(NTSTATUS status)
-{
-    return status == STATUS_INSUFFICIENT_RESOURCES || status == STATUS_NO_MEMORY || status == STATUS_DEVICE_BUSY ||
-           status == STATUS_DEVICE_NOT_READY || status == STATUS_RETRY || status == STATUS_GRAPHICS_TRY_AGAIN_LATER ||
-           status == STATUS_GRAPHICS_TRY_AGAIN_NOW;
 }
 
 NTSTATUS Device::RefreshRenderLimit(UINT index)
@@ -275,22 +296,5 @@ NTSTATUS Device::RefreshRenderLimit(UINT index)
     const NTSTATUS status = Detach(index);
     if (!NT_SUCCESS(status)) monitor.CancelWithdrawal();
     return status;
-}
-
-void Device::RefreshRenderModes()
-{
-    std::lock_guard<std::mutex> guard(controls);
-    bool retry = false;
-    for (UINT i = 0; i < IDD_MAX_CONNECTORS; ++i) {
-        if (!slots[i].handle) continue;
-        const NTSTATUS status = RefreshRenderLimit(i);
-        if (NT_SUCCESS(status)) continue;
-        TraceEvents(TRACE_LEVEL_ERROR, TRACE_DEVICE, "Updating connector %u render limits failed %!STATUS!", i, status);
-        retry = retry || RetryRenderUpdate(status);
-    }
-    if (retry) {
-        constexpr ULONG RetryIntervalMs = 1000;
-        WdfTimerStart(GetDeviceContext(device)->modeRetry, WDF_REL_TIMEOUT_IN_MS(RetryIntervalMs));
-    }
 }
 } // namespace display

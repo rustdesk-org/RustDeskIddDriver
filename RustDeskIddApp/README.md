@@ -64,6 +64,8 @@ mode=1920x1080@60000/1001
 
 `modes PROFILE` uses the profile's connector and monitor ID to find its active Windows display target. It lists the resolutions and integer refresh rates Windows exposes for that target's desktop source. `gpu set` supplies an adapter-wide preference to Windows. Choose an index from the current `gpu list`, or use `auto` to clear the preference. Windows assigns the actual render adapter.
 
+If D3D initialization fails on the selected GPU, the driver retries device creation on a worker thread. It clears the preference only if the retry confirms a missing, unsupported or failed GPU and every connected monitor has a mode within the common GPU limit. The driver logs the switch. Windows may briefly interrupt all virtual displays on this adapter and may select the same GPU again. Use `gpu set INDEX` to reselect a recovered GPU. To keep GPU changes manual, build the driver with `/p:DisableGpuRecovery=true`.
+
 When one virtual adapter is present, live commands select it automatically. With multiple virtual adapters, copy an instance ID from `adapter list` and append `--adapter "INSTANCE_ID"` to the command. For example, use `profile apply gaming.profile --adapter "INSTANCE_ID"` or `color --profile gaming.profile --adapter "INSTANCE_ID"`. To select an adapter for the interactive monitor commands, start `RustDeskIddApp.exe --adapter "INSTANCE_ID"`.
 
 On the selected adapter, `cursor N` and `color N` query connector N. Using `--profile FILE` also verifies the monitor ID. `color` reports frame and output color spaces and RGB bits per component. Capture applications can retrieve cursor pixels, SDR white level, HDR10 metadata and the Windows color transform through the control interface.

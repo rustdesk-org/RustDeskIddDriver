@@ -137,6 +137,48 @@ void AdapterModeWork::Stop()
     item = nullptr;
 }
 
+static bool RetryRenderUpdate(NTSTATUS status)
+{
+    return status == STATUS_INSUFFICIENT_RESOURCES || status == STATUS_NO_MEMORY || status == STATUS_DEVICE_BUSY ||
+           status == STATUS_DEVICE_NOT_READY || status == STATUS_RETRY || status == STATUS_GRAPHICS_TRY_AGAIN_LATER ||
+           status == STATUS_GRAPHICS_TRY_AGAIN_NOW;
+}
+
+void Device::RecoverGpu(GpuCheck check)
+{
+    const LUID previous = preferredGpu;
+    NTSTATUS status;
+    try {
+        status = SetGpu({}, check);
+    } catch (const std::bad_alloc&) {
+        status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (NT_SUCCESS(status))
+        TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "Render GPU %08x:%08x failed recheck, returning to automatic selection",
+                    previous.HighPart, previous.LowPart);
+    else if (status != STATUS_CANCELLED)
+        TraceEvents(TRACE_LEVEL_ERROR, TRACE_DEVICE, "Retaining render GPU %08x:%08x, recovery failed %!STATUS!",
+                    previous.HighPart, previous.LowPart, status);
+}
+
+void Device::RefreshRenderModes(GpuCheck check)
+{
+    std::lock_guard<std::mutex> guard(controls);
+    if (check && !SameAdapter(preferredGpu, {})) RecoverGpu(check);
+    bool retry = false;
+    for (UINT i = 0; i < IDD_MAX_CONNECTORS; ++i) {
+        if (!slots[i].handle) continue;
+        const NTSTATUS status = RefreshRenderLimit(i);
+        if (NT_SUCCESS(status)) continue;
+        TraceEvents(TRACE_LEVEL_ERROR, TRACE_DEVICE, "Updating connector %u render limits failed %!STATUS!", i, status);
+        retry = retry || RetryRenderUpdate(status);
+    }
+    if (retry) {
+        constexpr ULONG RetryIntervalMs = 1000;
+        WdfTimerStart(GetDeviceContext(device)->modeRetry, WDF_REL_TIMEOUT_IN_MS(RetryIntervalMs));
+    }
+}
+
 _Use_decl_annotations_
 NTSTATUS ReleaseHardware(WDFDEVICE device, WDFCMRESLIST)
 {
@@ -169,6 +211,11 @@ static void ReportInitFailure(IDDCX_ADAPTER adapter, AdapterContext& state)
         WdfDeviceSetFailed(device, WdfDeviceFailedAttemptRestart);
     }
     ReleaseSRWLockExclusive(&owner->restartLock);
+}
+
+Device::~Device()
+{
+    ReleaseAdapter();
 }
 
 void Device::ReleaseAdapter()

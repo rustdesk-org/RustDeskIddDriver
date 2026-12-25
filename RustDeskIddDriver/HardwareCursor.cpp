@@ -29,6 +29,25 @@ NTSTATUS Monitor::EnableCursor()
     return IddCxMonitorSetupHardwareCursor(handle, &input);
 }
 
+HRESULT CheckRenderGpu(LUID gpu)
+{
+    return Microsoft::IndirectDisp::Direct3DDevice(gpu).Init();
+}
+
+void Monitor::SetFailedGpu(LUID gpu)
+{
+    std::lock_guard<std::mutex> guard(renderLock);
+    if (SameAdapter(gpu, {})) {
+        failure = {};
+        return;
+    }
+    // Only uninterrupted failures of the same GPU belong to the current check.
+    const bool enqueue = !failure.pending;
+    if (!SameAdapter(failure.gpu, gpu)) failure = {gpu};
+    failure.pending = true;
+    if (enqueue) modeWork->Enqueue();
+}
+
 NTSTATUS Monitor::Assign(const IDARG_IN_SETSWAPCHAIN& args)
 {
     std::lock_guard<std::mutex> guard(pathLock);
@@ -42,6 +61,9 @@ NTSTATUS Monitor::Assign(const IDARG_IN_SETSWAPCHAIN& args)
     cursorStatus = STATUS_DEVICE_NOT_READY;
     auto device = std::make_shared<Microsoft::IndirectDisp::Direct3DDevice>(args.RenderAdapterLuid);
     HRESULT hr = device->Init();
+#ifndef RUSTDESK_IDD_DISABLE_GPU_RECOVERY
+    SetFailedGpu(FAILED(hr) && hr != E_OUTOFMEMORY ? args.RenderAdapterLuid : LUID{});
+#endif
     if (FAILED(hr)) return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
     auto worker = std::make_unique<SwapChainProcessor>(args, std::move(device), *this);
     hr = StartMonitorPath([&] { return worker->Start(); }, [this] { return EnableCursor(); }, cursorStatus);
@@ -61,6 +83,7 @@ void Monitor::Unassign()
     std::lock_guard<std::mutex> guard(pathLock);
     processor.reset();
     ReleaseRenderAssignment();
+    SetFailedGpu({});
     color.ResetFrames();
     cursorValid = false;
 }

@@ -3,7 +3,8 @@ param(
     [string] $Kit = $env:WindowsSdkDir,
     [string] $SdkVersion = $env:WindowsSDKVersion,
     [string] $IddInclude,
-    [switch] $BuildOnly
+    [switch] $BuildOnly,
+    [switch] $DisableGpuRecovery
 )
 $ErrorActionPreference = 'Stop'
 $compiler = (Get-Command cl.exe -ErrorAction Stop).Source
@@ -12,6 +13,11 @@ $SdkVersion = $SdkVersion.TrimEnd('\')
 if (!$IddInclude) { $IddInclude = Join-Path $Kit "Include/$SdkVersion/um/iddcx/1.$IddMinor" }
 $project = Join-Path $PSScriptRoot '../RustDeskIddDriver'
 $build = Join-Path $PSScriptRoot "build/$env:VSCMD_ARG_TGT_ARCH/iddcx-1.$IddMinor"
+$defines = @()
+if ($DisableGpuRecovery) {
+    $build += '-manual-gpu'
+    $defines += '/DRUSTDESK_IDD_DISABLE_GPU_RECOVERY'
+}
 [void][IO.Directory]::CreateDirectory($build)
 Push-Location $build
 try {
@@ -21,7 +27,7 @@ try {
     & "$tools/$env:VSCMD_ARG_HOST_ARCH/tracewpp.exe" -um "-cfgdir:$tools/WppConfig/Rev1" "-scan:$project/Trace.h" "-odir:$build" @traced
     if ($LASTEXITCODE) { throw "Generating driver traces failed ($LASTEXITCODE)" }
     $callingConvention = if ($env:VSCMD_ARG_TGT_ARCH -eq 'x86') { '/Gz' } else { '/Gd' }
-    & $compiler /nologo /EHsc /std:c++17 /MD /Gy $callingConvention /DUMDF_DRIVER /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 `
+    & $compiler /nologo /EHsc /std:c++17 /MD /Gy $callingConvention @defines /DUMDF_DRIVER /DUMDF_VERSION_MAJOR=2 /DUMDF_VERSION_MINOR=25 `
         /DIDDCX_VERSION_MAJOR=1 "/DIDDCX_VERSION_MINOR=$IddMinor" /DIDDCX_MINIMUM_VERSION_REQUIRED=4 `
         /DWPP_MACRO_USE_KM_VERSION_FOR_UM "/I$IddInclude" "/I$Kit/Include/wdf/umdf/2.25" "/I$build" `
         "$PSScriptRoot/driver_profiles.cpp" "$PSScriptRoot/driver_device.cpp" "$PSScriptRoot/driver_color.cpp" `

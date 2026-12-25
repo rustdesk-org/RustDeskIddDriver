@@ -52,9 +52,7 @@ namespace Microsoft { namespace IndirectDisp {
             Microsoft::WRL::ComPtr<ID3D11DeviceContext> DeviceContext;
         };
 
-        /// <summary>
-        /// Manages a thread that consumes buffers from an indirect display swap-chain object.
-        /// </summary>
+        // Consumes buffers from an indirect display swap chain on a worker thread.
         class SwapChainProcessor
         {
         public:
@@ -80,6 +78,8 @@ namespace Microsoft { namespace IndirectDisp {
 namespace display {
 using Microsoft::IndirectDisp::SwapChainProcessor;
 using RenderLimitProbe = NTSTATUS (*)(LUID, UINT&);
+using GpuCheck = HRESULT (*)(LUID);
+HRESULT CheckRenderGpu(LUID gpu);
 NTSTATUS ProbeRenderLimit(LUID preferred, UINT& limit);
 struct AdapterMeasurement {
     HRESULT enumeration;
@@ -192,6 +192,7 @@ private:
         targets = modes;
     }
     void BeginRenderAssignment();
+    void SetFailedGpu(LUID gpu);
     NTSTATUS EnableCursor();
     NTSTATUS MeasureTargetLimit(const Modes& modes, LUID preferred, RenderLimitProbe probe);
     NTSTATUS SetTargets(const RenderChange* pending = nullptr);
@@ -203,6 +204,7 @@ private:
     mutable std::mutex renderLock;
     UINT renderLimit;
     bool assigned = false;
+    struct GpuFailure { LUID gpu{}; bool pending = false, checking = false; } failure;
     UINT lastAdapterLimit = 0;
     LUID lastAdapter{};
     std::vector<LUID> adapters;
@@ -238,7 +240,7 @@ public:
     ~Device();
     NTSTATUS InitAdapter();
     void ReleaseAdapter();
-    void RefreshRenderModes();
+    void RefreshRenderModes(GpuCheck check = CheckRenderGpu);
     NTSTATUS Control(ULONG code, InputBuffer input, OutputBuffer& output);
 
 private:
@@ -263,7 +265,8 @@ private:
     NTSTATUS ReadOutput(ULONG code, InputBuffer input, OutputBuffer& output);
     NTSTATUS UpdateProfileModes(InputBuffer input);
     NTSTATUS ChangeModes(UINT index, Modes modes);
-    NTSTATUS SetGpu(LUID luid);
+    void RecoverGpu(GpuCheck check);
+    NTSTATUS SetGpu(LUID luid, GpuCheck recheck = nullptr);
     NTSTATUS RefreshRenderLimit(UINT index);
     const WDFDEVICE device;
     const RenderLimitProbe probeLimit;

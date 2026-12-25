@@ -161,6 +161,7 @@ bool Monitor::ObserveRenderLevel(D3D_FEATURE_LEVEL level, LUID adapter)
     if (withdrawing) return false;
     RememberAdapter(adapter);
     assigned = true;
+    failure = {};
     lastAdapterLimit = TextureDimension(level);
     lastAdapter = adapter;
     // A preference submitted while SetDevice was binding still applies to this assignment.

@@ -60,11 +60,11 @@ struct Framework {
         WdfFunctions = nullptr;
         IddDriverGlobals = nullptr;
     }
-    void DrainModeWork(Device& device, UINT expectedEnqueues) {
+    void DrainModeWork(Device& device, UINT expectedEnqueues, GpuCheck check = CheckRenderGpu) {
         // An update can queue another pass while the current one runs.
         const UINT count = modeEnqueues.exchange(0);
         assert(count == expectedEnqueues);
-        if (count) device.RefreshRenderModes();
+        if (count) device.RefreshRenderModes(check);
     }
     void ReleaseWithPendingRetry(Device& device) {
         deviceContext.instance = &device;

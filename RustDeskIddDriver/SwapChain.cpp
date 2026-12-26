@@ -63,11 +63,15 @@ NTSTATUS ProbeRenderLimit(LUID preferred, UINT& limit)
     return IsRenderAdapterFailure(hr) ? STATUS_DEVICE_HARDWARE_ERROR : STATUS_UNSUCCESSFUL;
 }
 
+static bool IsAdapterUnavailable(NTSTATUS status)
+{
+    return status == STATUS_NOT_FOUND || status == STATUS_NOT_SUPPORTED || status == STATUS_DEVICE_HARDWARE_ERROR;
+}
+
 static NTSTATUS MeasureUnassignedAdapter(LUID& adapter, UINT& limit, RenderLimitProbe probe)
 {
     const NTSTATUS status = probe(adapter, limit);
-    const bool unavailable = status == STATUS_NOT_FOUND || status == STATUS_NOT_SUPPORTED || status == STATUS_DEVICE_HARDWARE_ERROR;
-    if (!unavailable || SameAdapter(adapter, {})) return status;
+    if (!IsAdapterUnavailable(status) || SameAdapter(adapter, {})) return status;
     TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "Measuring available adapters after preferred GPU probe failed %!STATUS!", status);
     adapter = {};
     return probe(adapter, limit);
@@ -119,7 +123,7 @@ NTSTATUS Device::RestoreRenderLimit(InitialTargets& previous) const
         const NTSTATUS status = probeLimit(adapter, measured);
         if (!NT_SUCCESS(status)) {
             TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "Rollback GPU probe failed %!STATUS!", status);
-            if (status == STATUS_NOT_FOUND && !SameAdapter(adapter, {})) useAvailable = true;
+            if (IsAdapterUnavailable(status) && !SameAdapter(adapter, {})) useAvailable = true;
             else if (failure == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED) failure = status;
             return false;
         }
@@ -139,10 +143,7 @@ NTSTATUS Device::RestoreRenderLimit(InitialTargets& previous) const
 }
 } // namespace display
 
-Direct3DDevice::Direct3DDevice(LUID AdapterLuid) : AdapterLuid(AdapterLuid)
-{
-
-}
+Direct3DDevice::Direct3DDevice(LUID AdapterLuid) : AdapterLuid(AdapterLuid) {}
 
 HRESULT Direct3DDevice::Init()
 {

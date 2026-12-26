@@ -204,6 +204,38 @@ inline void CheckInitialGpuProbe() {
     assert(fx.automaticProbes == 1 && !fx.monitor.instance);
 }
 
+inline void CheckPreferredGpuRollback() {
+    const auto check = [](NTSTATUS failure, UINT modeCount, bool recoverable) {
+        Framework fx;
+        TestDevice device(fx, WideLimit);
+        Packet original(1), replacement(2);
+        original.modes[0] = {3840,2160,60,1};
+        original.header.Profile.ModeCount = modeCount;
+        assert(NT_SUCCESS(original.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+        fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+        const auto previous = fx.arrivalModes;
+        fx.preferredFailure = failure;
+        fx.rejectArrival = true;
+        const NTSTATUS result = replacement.Send(device, IOCTL_IDD_APPLY_PROFILE);
+        assert(!fx.rejectArrival && fx.preferenceRequests == 1 && fx.preferredGpu.LowPart == WideLimit);
+        if (!recoverable) {
+            assert(result == failure && !fx.automaticProbes && !fx.monitor.instance);
+            return;
+        }
+        // Report the rejected replacement even when the original monitor was restored.
+        assert(result == STATUS_UNSUCCESSFUL && fx.automaticProbes == 1);
+        assert(fx.monitor.instance && fx.monitor.instance->QueryTargets().limit == CommonLimit);
+        assert(SameModes(*fx.arrivalModes, *previous));
+        assert(NT_SUCCESS(original.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    };
+    for (NTSTATUS failure : {STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED, STATUS_DEVICE_HARDWARE_ERROR}) {
+        check(failure, 1, true);
+        check(failure, 2, true);
+    }
+    for (NTSTATUS failure : {STATUS_DEVICE_BUSY, STATUS_INSUFFICIENT_RESOURCES, STATUS_UNSUCCESSFUL})
+        check(failure, 1, false);
+}
+
 inline void CheckGpuReselection() {
     Framework fx;
     TestDevice device(fx, WideLimit);

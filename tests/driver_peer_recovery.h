@@ -131,6 +131,7 @@ inline void CheckInterruptedPublication() {
 }
 
 enum class ReplacementChange { Modes, Profile, Cursor, Rollback };
+enum class ReportTiming { BeforeProbe, DuringProbe, ExitBeforeProbe, ExitDuringProbe };
 
 inline CtlConnectorState ReadConnectorState(Device& device, UINT index) {
     CtlConnectorState state{};
@@ -140,14 +141,21 @@ inline CtlConnectorState ReadConnectorState(Device& device, UINT index) {
     return state;
 }
 
-inline void CheckReplacementReport(ReplacementChange change, bool duringProbe) {
+inline void ReportSmallGpu(Monitor& monitor, bool released) {
+    monitor.ObserveRenderLevel(D3D_FEATURE_LEVEL_9_1, {MinimumTextureDimension});
+    if (released) monitor.ReleaseRenderAssignment();
+}
+
+template<ReportTiming timing>
+inline void CheckReplacementReport(ReplacementChange change) {
     Framework fx;
+    static constexpr bool released = timing == ReportTiming::ExitBeforeProbe || timing == ReportTiming::ExitDuringProbe;
+    static constexpr bool duringProbe = timing == ReportTiming::DuringProbe || timing == ReportTiming::ExitDuringProbe;
     // Windows can bind the current chain to a smaller GPU while the preferred GPU is being measured.
     Device device(reinterpret_cast<WDFDEVICE>(&fx.deviceContext), [](LUID gpu, UINT& limit) {
         const auto status = TestRenderLimit(gpu, limit);
         auto* monitor = Framework::Get(IddDriverGlobals).monitor.instance;
-        if (monitor && !monitor->AssignedLimit())
-            monitor->ObserveRenderLevel(D3D_FEATURE_LEVEL_9_1, {MinimumTextureDimension});
+        if (duringProbe && monitor && !monitor->AssignedLimit()) ReportSmallGpu(*monitor, released);
         return status;
     });
     assert(NT_SUCCESS(device.InitAdapter()));
@@ -159,7 +167,7 @@ inline void CheckReplacementReport(ReplacementChange change, bool duringProbe) {
     original.modes[0] = {3840, 2160, 60, 1};
     assert(NT_SUCCESS(original.Send(device, IOCTL_IDD_APPLY_PROFILE)));
     const auto before = ReadConnectorState(device, original.header.Profile.ConnectorIndex);
-    if (!duringProbe) fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_9_1, {MinimumTextureDimension});
+    if (!duringProbe) ReportSmallGpu(*fx.monitor.instance, released);
 
     auto next = original;
     const bool removeFallback = change == ReplacementChange::Modes || change == ReplacementChange::Profile;
@@ -172,22 +180,31 @@ inline void CheckReplacementReport(ReplacementChange change, bool duringProbe) {
     assert(IsEqualGUID(before.ContainerId, after.ContainerId));
     if (removeFallback) {
         assert(status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
-        assert(after.Arrival == before.Arrival && fx.monitor.instance->AssignedLimit() == MinimumTextureDimension);
+        assert(after.Arrival == before.Arrival);
+        assert(fx.monitor.instance->AssignedLimit() == (released ? 0u : MinimumTextureDimension));
     } else {
         assert(status == (change == ReplacementChange::Rollback ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS));
         assert(after.Arrival == before.Arrival + 1);
         assert(fx.monitor.instance->profile->Cursor() == (change == ReplacementChange::Cursor));
         assert(SameModes(*fx.arrivalModes, {original.modes[1]}));
     }
-    fx.DrainModeWork(device, 1);
+    fx.DrainModeWork(device, released ? 2 : 1);
+    if constexpr (released) {
+        BindIncompatibleGpu(*fx.monitor.instance);
+        assert(!fx.modeEnqueues && fx.monitor.instance->AssignedLimit() == MinimumTextureDimension);
+    }
     CheckPublishedTargets(*fx.monitor.instance, MinimumTextureDimension, {original.modes[1]});
     assert(NT_SUCCESS(original.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
 }
 
 inline void CheckReplacementProbe() {
     for (auto change : {ReplacementChange::Modes, ReplacementChange::Profile,
-                        ReplacementChange::Cursor, ReplacementChange::Rollback})
-        for (bool during : {false, true}) CheckReplacementReport(change, during);
+                        ReplacementChange::Cursor, ReplacementChange::Rollback}) {
+        CheckReplacementReport<ReportTiming::BeforeProbe>(change);
+        CheckReplacementReport<ReportTiming::DuringProbe>(change);
+        CheckReplacementReport<ReportTiming::ExitDuringProbe>(change);
+        CheckReplacementReport<ReportTiming::ExitBeforeProbe>(change);
+    }
 }
 
 enum class PeerUpdate { Cursor, Rollback, WideOnly };

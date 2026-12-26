@@ -175,7 +175,7 @@ public:
         return {targets, renderLimit ? renderLimit : publishedLimit};
     }
     UINT AssignedLimit() const; // Actual adapter capacity before applying a pending preference.
-    ReplacementTargets PrepareReplacement(TargetModes modes, LUID preferred) const;
+    ReplacementTargets PrepareReplacement(TargetModes modes, LUID preferred, UINT probedLimit = 0) const;
     const TargetModes& RequestedTargets() const { return requested; }
 
     const ProfilePtr profile;

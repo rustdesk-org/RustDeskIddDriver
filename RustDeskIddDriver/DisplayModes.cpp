@@ -227,15 +227,17 @@ UINT Monitor::AssignedLimit() const
     return assigned ? lastAdapterLimit : 0;
 }
 
-ReplacementTargets Monitor::PrepareReplacement(TargetModes modes, LUID preferred) const
+ReplacementTargets Monitor::PrepareReplacement(TargetModes modes, LUID preferred, UINT probedLimit) const
 {
     std::lock_guard<std::mutex> guard(renderLock);
     const bool hasAdapter = assigned && (lastAdapter.LowPart || lastAdapter.HighPart);
     // Replacement ends the current chain, including on rollback. Apply its deferred reduction.
     const UINT limit = pendingPreference ? (std::min)(renderLimit, pendingPreference) : renderLimit;
     const UINT rollbackLimit = requested.Fits(limit) ? (std::min)(publishedLimit, limit) : publishedLimit;
+    // A chain can exit during the probe with a usable reduction still waiting for publication.
+    const UINT unassignedLimit = rollbackLimit < publishedLimit ? (std::min)(probedLimit, rollbackLimit) : probedLimit;
     return {{rollbackLimit, requested, lastAdapter, adapters},
-            {assigned ? limit : 0, std::move(modes), hasAdapter ? lastAdapter : preferred, adapters}};
+            {assigned ? limit : unassignedLimit, std::move(modes), hasAdapter ? lastAdapter : preferred, adapters}};
 }
 
 NTSTATUS Monitor::SetTargets(const RenderChange* pending)

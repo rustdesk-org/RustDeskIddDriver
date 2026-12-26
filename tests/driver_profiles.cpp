@@ -5,6 +5,7 @@
 #include "driver_cursor.h"
 #include "driver_recovery.h"
 #include "driver_peer_recovery.h"
+#include "driver_gpu_preference.h"
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -289,7 +290,7 @@ int main() {
                        display::test::CheckPeerRecovery,
 #endif
                        display::test::CheckInitialGpuProbe, display::test::CheckPreferredGpuRollback,
-                       display::test::CheckGpuReselection,
+                       display::test::CheckGpuReselection, display::test::CheckPendingGpuUpgrade,
                        display::test::CheckReleasedModeSubset, display::test::CheckIncompatibleRelease,
                        display::test::CheckInterruptedPublication, display::test::CheckReplacementProbe,
                        CheckDriverDevice, CheckProfileRollbackDuringReduction, display::test::CheckGpuRecovery}) check();

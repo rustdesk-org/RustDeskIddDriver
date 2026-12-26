@@ -4,12 +4,21 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <system_error>
 
 #pragma comment(lib, "dxgi.lib")
 
 namespace commands {
+void PrintGpu(HANDLE output, UINT index, const DXGI_ADAPTER_DESC1& gpu)
+{
+    std::wostringstream line;
+    line << index << L"  " << gpu.Description << L"  LUID " << std::hex
+         << gpu.AdapterLuid.HighPart << L":" << gpu.AdapterLuid.LowPart;
+    PrintLine(output, line.str());
+}
+
 namespace {
 void CheckDxgi(HRESULT hr)
 {
@@ -28,8 +37,7 @@ LUID EnumerateGpus(const UINT* wanted)
         DXGI_ADAPTER_DESC1 desc{};
         CheckDxgi(adapter->GetDesc1(&desc));
         if (wanted && i == *wanted) return desc.AdapterLuid;
-        if (!wanted) std::wcout << i << L"  " << desc.Description << L"  LUID " << std::hex
-                                << desc.AdapterLuid.HighPart << L":" << desc.AdapterLuid.LowPart << std::dec << L"\n";
+        if (!wanted) PrintGpu(GetStdHandle(STD_OUTPUT_HANDLE), i, desc);
     }
     if (wanted) throw std::runtime_error("GPU index not found");
     return {};

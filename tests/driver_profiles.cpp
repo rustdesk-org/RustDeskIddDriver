@@ -12,6 +12,7 @@
 extern "C" void CheckControllerCreation();
 using namespace display;
 void CheckDriverDevice();
+void CheckGpuOutput();
 void CheckIdleSwapChain();
 void CheckSdrFrames();
 static const GUID ScreenId = {0xc26c0a51, 0xa356, 0x4d96, {0xac, 0xd5, 0xdd, 0x62, 0x4a, 0x0a, 0x2b, 0xe9}};
@@ -276,7 +277,7 @@ void CheckHdrMetadata();
 
 int main() {
     for (auto check : {CheckProfiles, CheckInteractiveModes, CheckAdapterRetry, CheckPreferredEdid,
-                       CheckControllerCreation, CheckRenderLimits, CheckCursorSetup, CheckCursor, CheckIdleSwapChain,
+                       CheckControllerCreation, CheckGpuOutput, CheckRenderLimits, CheckCursorSetup, CheckCursor, CheckIdleSwapChain,
 #if IDDCX_VERSION_MINOR >= 10
                        CheckVersionGate, CheckHdrMetadata,
 #else

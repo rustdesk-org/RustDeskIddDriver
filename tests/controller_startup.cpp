@@ -1,6 +1,7 @@
 // Exercise the actual first profile request without opening a device or touching user files.
 #include "../RustDeskIddApp/ProfileFile.h"
 #include "../RustDeskIddApp/AdapterInstances.h"
+#include <dxgi.h>
 #include <shlobj.h>
 #include <cassert>
 #include <sstream>
@@ -37,6 +38,26 @@ static OpenedAdapter OpenVisible(const wchar_t* wanted)
 #undef SHGetKnownFolderPath
 #undef CM_Locate_DevNodeW
 #undef OpenAdapter
+
+void CheckGpuOutput()
+{
+    HANDLE reader{}, writer{};
+    assert(CreatePipe(&reader, &writer, nullptr, 0));
+    DXGI_ADAPTER_DESC1 gpu{L"GPU\u2122 \u663e\u793a"};
+    gpu.AdapterLuid = {0xabcd, 0x12};
+    commands::PrintGpu(writer, 9, gpu);
+    DXGI_ADAPTER_DESC1 next{L"Next"};
+    next.AdapterLuid = {0xef, 0};
+    commands::PrintGpu(writer, 10, next);
+    assert(CloseHandle(writer));
+
+    constexpr char expected[] = u8"9  GPU\u2122 \u663e\u793a  LUID 12:abcd\r\n10  Next  LUID 0:ef\r\n";
+    char output[sizeof(expected)]{};
+    DWORD bytes{};
+    assert(ReadFile(reader, output, sizeof(output), &bytes, nullptr));
+    assert(CloseHandle(reader));
+    assert(std::string(output, bytes) == expected);
+}
 
 extern "C" void CheckProfileStartup(AdapterSelection adapter)
 {

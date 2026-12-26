@@ -278,9 +278,11 @@ void SwapChainProcessor::RunCore()
         display::AcquiredFrame frame;
         hr = m_Monitor.color.Acquire(m_hSwapChain, frame);
         if (hr == E_PENDING) {
-            const DWORD result = WaitForMultipleObjects(ARRAYSIZE(events), events, FALSE, INFINITE);
+            // An idle chain can be lost without another surface becoming available.
+            constexpr DWORD idleRetryMs = 16;
+            const DWORD result = WaitForMultipleObjects(ARRAYSIZE(events), events, FALSE, idleRetryMs);
             if (result == WAIT_OBJECT_0) return;
-            hr = result == WAIT_OBJECT_0 + 1 ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+            hr = (result == WAIT_OBJECT_0 + 1 || result == WAIT_TIMEOUT) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
         } else if (SUCCEEDED(hr) && !CompleteDiscardedFrame(m_hSwapChain, frame)) {
             return;
         }

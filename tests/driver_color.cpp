@@ -1,8 +1,67 @@
-#include "../RustDeskIddDriver/Driver.h"
+#include "driver_framework.h"
 #include <cassert>
 #include <cstring>
 
 using namespace display;
+
+namespace {
+struct IdleChain {
+    Microsoft::WRL::Wrappers::Event released;
+    UINT attempts = 0;
+
+    static HRESULT Acquire(IDDCX_SWAPCHAIN handle) {
+        auto& chain = *reinterpret_cast<IdleChain*>(handle);
+        // No surface event arrives between an empty queue and loss of the chain.
+        return ++chain.attempts == 1 ? E_PENDING : DXGI_ERROR_ACCESS_LOST;
+    }
+};
+} // namespace
+
+void CheckIdleSwapChain() {
+    test::Framework fx;
+    test::TestDevice device(fx);
+    const test::Packet profile(1);
+    assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    auto render = std::make_shared<Microsoft::IndirectDisp::Direct3DDevice>(LUID{});
+    assert(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                     D3D11_SDK_VERSION, &render->Device, nullptr, nullptr)));
+    IdleChain chain;
+    Microsoft::WRL::Wrappers::Event surface;
+    surface.Attach(CreateEvent(nullptr, FALSE, FALSE, nullptr));
+    chain.released.Attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
+    assert(surface.IsValid() && chain.released.IsValid());
+    auto& bind = IddFunctions[IddCxSwapChainSetDeviceTableIndex];
+    const auto oldBind = std::exchange(bind, reinterpret_cast<PFN_IDD_CX>(
+        +[](PIDD_DRIVER_GLOBALS, IDDCX_SWAPCHAIN, const IDARG_IN_SWAPCHAINSETDEVICE* in) {
+            return in->pDevice ? S_OK : E_INVALIDARG;
+        }));
+#if IDDCX_VERSION_MINOR >= 10
+    auto& acquire = IddFunctions[IddCxSwapChainReleaseAndAcquireBuffer2TableIndex];
+    const auto oldAcquire = std::exchange(acquire, reinterpret_cast<PFN_IDD_CX>(
+        +[](PIDD_DRIVER_GLOBALS, IDDCX_SWAPCHAIN h, const IDARG_IN_RELEASEANDACQUIREBUFFER2*,
+            IDARG_OUT_RELEASEANDACQUIREBUFFER2*) { return IdleChain::Acquire(h); }));
+#else
+    auto& acquire = IddFunctions[IddCxSwapChainReleaseAndAcquireBufferTableIndex];
+    const auto oldAcquire = std::exchange(acquire, reinterpret_cast<PFN_IDD_CX>(
+        +[](PIDD_DRIVER_GLOBALS, IDDCX_SWAPCHAIN h, IDARG_OUT_RELEASEANDACQUIREBUFFER*) { return IdleChain::Acquire(h); }));
+#endif
+    fx.wdf[WdfObjectDeleteTableIndex] = reinterpret_cast<WDFFUNC>(+[](PWDF_DRIVER_GLOBALS, WDFOBJECT object) {
+        assert(SetEvent(reinterpret_cast<IdleChain*>(object)->released.Get()));
+    });
+    IDARG_IN_SETSWAPCHAIN input{};
+    input.hSwapChain = reinterpret_cast<IDDCX_SWAPCHAIN>(&chain);
+    input.hNextSurfaceAvailable = surface.Get();
+    {
+        SwapChainProcessor worker(input, render, *fx.monitor.instance);
+        assert(SUCCEEDED(worker.Start()));
+        constexpr DWORD releaseTimeoutMs = 3000;
+        assert(WaitForSingleObject(chain.released.Get(), releaseTimeoutMs) == WAIT_OBJECT_0);
+    }
+    assert(chain.attempts == 2 && !fx.monitor.instance->AssignedLimit());
+    bind = oldBind;
+    acquire = oldAcquire;
+    assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+}
 
 void CheckSdrFrames() {
     assert(!AdvancedColorAvailable());

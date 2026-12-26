@@ -159,6 +159,7 @@ NTSTATUS Monitor::ReadCursor(const CtlCursorQuery& query, OutputBuffer& out)
 {
     std::lock_guard<std::mutex> guard(pathLock);
     if (!profile->Cursor()) return STATUS_NOT_SUPPORTED;
+    std::lock_guard<std::mutex> cursorGuard(cursorQueryLock);
     if (!processor || !AssignedLimit()) return STATUS_DEVICE_NOT_READY;
     if (!NT_SUCCESS(cursorStatus)) return cursorStatus;
     const DWORD wait = WaitForSingleObject(cursorEvent.Get(), 0);

@@ -195,6 +195,8 @@ bool Monitor::PendingRenderChange(RenderChange& change) const
 
 void Monitor::ReleaseRenderAssignment()
 {
+    // Drain in-flight cursor queries before clearing assigned. Unassign joins the worker under pathLock.
+    std::lock_guard<std::mutex> cursorGuard(cursorQueryLock);
     std::lock_guard<std::mutex> guard(renderLock);
     if (!assigned) return;
     assigned = false;

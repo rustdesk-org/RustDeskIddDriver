@@ -217,7 +217,7 @@ private:
     bool cursorValid = false;
     NTSTATUS cursorStatus = STATUS_DEVICE_NOT_READY;
     std::shared_ptr<const Modes> targets;
-    std::mutex pathLock;
+    std::mutex pathLock, cursorQueryLock;
     bool withdrawing = false;
     Microsoft::WRL::Wrappers::Event cursorEvent;
     std::unique_ptr<SwapChainProcessor> processor;

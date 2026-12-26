@@ -2,6 +2,7 @@
 #include "../RustDeskIddDriver/Driver.h"
 #include "../RustDeskIddApp/ProfileFile.h"
 #include "../RustDeskIddApp/ProfileReady.h"
+#include "driver_cursor.h"
 #include "driver_recovery.h"
 #include "driver_peer_recovery.h"
 #include <array>
@@ -278,6 +279,7 @@ void CheckHdrMetadata();
 int main() {
     for (auto check : {CheckProfiles, CheckInteractiveModes, CheckAdapterRetry, CheckPreferredEdid,
                        CheckControllerCreation, CheckGpuOutput, CheckRenderLimits, CheckCursorSetup, CheckCursor, CheckIdleSwapChain,
+                       display::test::CheckCursorTeardown,
 #if IDDCX_VERSION_MINOR >= 10
                        CheckVersionGate, CheckHdrMetadata,
 #else

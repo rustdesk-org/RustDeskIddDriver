@@ -1,4 +1,4 @@
-name: Build driver
+name: Build and verify Windows packages
 
 on:
   workflow_call:
@@ -7,93 +7,123 @@ on:
         type: string
         default: "Test Sign"
       upload-tag:
-          type: string
-          default: "build_github_ci_test_sign"
+        type: string
+        default: "build_github_ci_test_sign"
 
 env:
-  Solution_Path: RustDeskIddDriver.sln
-  Project_Driver: ./RustDeskIddDriver/RustDeskIddDriver.vcxproj
-  Project_App: ./RustDeskIddApp/RustDeskIddApp.vcxproj
+  WINDOWS_SDK: 10.0.26100.0
 
 jobs:
-  build-windows-test-sign:
-    runs-on: ${{ matrix.target }}
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
     strategy:
-        fail-fast: false
-        matrix:
-          target: [windows-2022]
-          configuration: [Release]
-          platform: [x64]
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, platform: x64, compiler: amd64 }
+          - { arch: arm64, platform: ARM64, compiler: arm64 }
     env:
-      Dist_Dir: RustDeskIddDriver_${{ matrix.platform }}
-      Dist_File: RustDeskIddDriver_${{ matrix.platform }}.zip
-      Driver_Output_Dir: ./RustDeskIddDriver/${{ matrix.platform }}/${{ matrix.configuration }}
-      App_Output_Dir: ./RustDeskIddApp/${{ matrix.platform }}/${{ matrix.configuration }}
-      Configuration: ${{ matrix.configuration }}
-      Platform: ${{ matrix.platform }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      SIGN_MODE: ${{ inputs.sign-mode }}
     steps:
-      - name: Check out repository code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
 
-      - name: Add MSBuild to PATH
-        uses: microsoft/setup-msbuild@v2
-
-      - name: Try build driver test sign
-        if: inputs.sign-mode == 'Test Sign'
+      - name: Build driver and controller
         run: |
-          msbuild ${{ env.Project_Driver }} -p:Configuration=${{ env.Configuration }} -p:Platform=${{ env.Platform }} /p:TargetVersion=Windows10
+          $props = @('/p:Configuration=Release', "/p:Platform=$env:PLATFORM", '/p:TargetVersion=Windows10',
+                     "/p:WindowsTargetPlatformVersion=$env:WINDOWS_SDK")
+          $mode = if ($env:SIGN_MODE -eq 'Test Sign') { 'TestSign' } else { $env:SIGN_MODE }
+          $driverProps = $props + "/p:SignMode=$mode"
+          msbuild RustDeskIddDriver/RustDeskIddDriver.vcxproj @driverProps
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          msbuild RustDeskIddApp/RustDeskIddApp.vcxproj @props
 
-      - name: Try build driver sign off
-        if: inputs.sign-mode == 'off'
+      - name: Compile driver tests for the target architecture
         run: |
-          msbuild ${{ env.Project_Driver }} -p:Configuration=${{ env.Configuration }} -p:Platform=${{ env.Platform }} /p:TargetVersion=Windows10 /p:SignMode=off
+          $install = vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$install/Common7/Tools/Launch-VsDevShell.ps1" -Arch ${{ matrix.compiler }} -HostArch amd64 -SkipAutomaticLocation
+          New-Item -ItemType Directory bundle | Out-Null
+          foreach ($minor in 4, 10) {
+            foreach ($manual in $false, $true) {
+              & ./tests/run-driver-tests.ps1 -SdkVersion $env:WINDOWS_SDK -IddMinor $minor -DisableGpuRecovery:$manual -BuildOnly
+              $suite = "iddcx-1.$minor"
+              if ($manual) { $suite += '-manual-gpu' }
+              Copy-Item "tests/build/$env:ARCH/$suite/driver_profiles.exe" "bundle/$suite.exe"
+            }
+          }
+          $env:VCToolsVersion.Trim() | Set-Content bundle/compiler.txt
 
-      - name: Build demo app
+      - name: Package driver and controller
         run: |
-          msbuild ${{ env.Project_App }} -p:Configuration=${{ env.Configuration }} -p:Platform=${{ env.Platform }} /p:TargetVersion=Windows10
+          $driver = "RustDeskIddDriver/$env:PLATFORM/Release"
+          $stage = New-Item -ItemType Directory "RustDeskIddDriver_$env:ARCH"
+          Copy-Item "$driver/RustDeskIddDriver" $stage -Recurse
+          if ($env:SIGN_MODE -eq 'Test Sign') { Copy-Item "$driver/RustDeskIddDriver.cer" $stage }
+          Copy-Item "RustDeskIddApp/$env:PLATFORM/Release/RustDeskIddApp.exe", 'RustDeskIddApp/README.md' $stage
+          $runtime = "vc_redist.$env:ARCH.exe"
+          Invoke-WebRequest "https://aka.ms/vs/17/release/$runtime" -OutFile (Join-Path $stage $runtime)
+          $zip = "$($stage.Name).zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath "bundle/$zip"
+          foreach ($algorithm in 'MD5', 'SHA256') {
+            $digest = (Get-FileHash "bundle/$zip" -Algorithm $algorithm).Hash.ToLowerInvariant()
+            "$digest  $zip" | Set-Content "bundle/$zip.checksum_$($algorithm.ToLowerInvariant())" -Encoding ascii
+          }
 
-    #   - name: Sign driver
-    #     uses: GermanBluefox/code-sign-action@v7
-    #     if: inputs.sign-mode == 'off'
-    #     with:
-    #       certificate: '${{ secrets.WINDOWS_PFX_BASE64 }}'
-    #       password: '${{ secrets.WINDOWS_PFX_PASSWORD }}'
-    #       certificatesha1: '${{ secrets.WINDOWS_PFX_SHA1_THUMBPRINT }}'
-    #       folder: ./RustDeskIddDriver/${{ matrix.platform }}/${{ matrix.configuration }}
-    #       recursive: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.upload-tag }}-${{ matrix.arch }}
+          path: bundle/
+          if-no-files-found: error
 
-      - name: Create dist dir
+  verify:
+    needs: build
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2022 }
+          - { arch: arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.upload-tag }}-${{ matrix.arch }}
+          path: bundle
+      - name: Run packaged controller and driver tests natively
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          mkdir -p ${{ env.Dist_Dir }}
+          if ($env:RUNNER_ARCH -ne $env:ARCH) { throw "Expected $env:ARCH runner, got $env:RUNNER_ARCH" }
+          $toolset = (Get-Content -Raw bundle/compiler.txt).Trim()
+          $tests = foreach ($minor in 4, 10) {
+            "bundle/iddcx-1.$minor.exe"
+            "bundle/iddcx-1.$minor-manual-gpu.exe"
+          }
+          python tests/release_package.py "bundle/RustDeskIddDriver_$env:ARCH.zip" $env:ARCH $toolset --driver-tests @tests
 
-      - name: Copy cert file if test sign
-        if: inputs.sign-mode == 'Test Sign'
-        run: |
-          mv ./${{ env.Driver_Output_Dir }}/RustDeskIddDriver.cer ${{ env.Dist_Dir }}
-
-      - name: Zip files
-        run: |
-          mv ./${{ env.Driver_Output_Dir }}/RustDeskIddDriver ${{ env.Dist_Dir }}
-          mv ./${{ env.App_Output_Dir }}/RustDeskIddApp.exe ${{ env.Dist_Dir }}
-          mv ./RustDeskIddApp/README.md ${{ env.Dist_Dir }}
-
-          $vcruntime140 = vswhere -latest -requires Microsoft.Component.MSBuild -find VC\Tools\**\bin\HostX64\x64\vcruntime140.dll
-          copy $vcruntime140[-1] ${{ env.dist_dir }}
-          $installPath = vswhere -latest -requires Microsoft.Component.MSBuild -property installationPath
-          copy $installPath/Common7/IDE/ucrtbase.dll ${{ env.dist_dir }}
-
-          Get-ChildItem ${{ env.Dist_Dir }} -Recurse -File | ForEach-Object {$filePath = $_.FullName; Write-Output "$($(Get-FileHash -Algorithm SHA256 -Path $filePath).Hash) $filePath" }
-          Compress-Archive -Path ${{ env.Dist_Dir }}/* -Destination ${{ env.Dist_File }}
-          md5sum ${{ env.Dist_File }} | tee ${{ env.Dist_File }}.checksum_md5
-          sha256sum ${{ env.Dist_File }} | tee  ${{ env.Dist_File }}.checksum_sha256
-
-      - name: Publish Release
-        uses: softprops/action-gh-release@v1
-        if: always()
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ inputs.upload-tag }}-*
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
         with:
           prerelease: true
           tag_name: ${{ inputs.upload-tag }}
-          files: |
-            ${{ env.DIST_FILE }}
-            ${{ env.DIST_FILE }}.checksum_md5
-            ${{ env.DIST_FILE }}.checksum_sha256
+          fail_on_unmatched_files: true
+          files: artifacts/*/RustDeskIddDriver_*.zip*

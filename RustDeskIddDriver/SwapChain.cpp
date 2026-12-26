@@ -46,6 +46,12 @@ static HRESULT InitialLimit(LUID preferred, UINT& limit)
     }, limit);
 }
 
+bool IsRenderAdapterFailure(HRESULT hr)
+{
+    return hr == DXGI_ERROR_NOT_FOUND || hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_DEVICE_REMOVED ||
+           hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
 NTSTATUS ProbeRenderLimit(LUID preferred, UINT& limit)
 {
     const HRESULT hr = InitialLimit(preferred, limit);
@@ -53,14 +59,16 @@ NTSTATUS ProbeRenderLimit(LUID preferred, UINT& limit)
     TraceEvents(TRACE_LEVEL_ERROR, TRACE_DRIVER, "Cannot determine render adapter texture limit %!HRESULT!", hr);
     if (hr == E_OUTOFMEMORY) return STATUS_INSUFFICIENT_RESOURCES;
     if (hr == DXGI_ERROR_NOT_FOUND) return STATUS_NOT_FOUND;
-    return hr == DXGI_ERROR_UNSUPPORTED ? STATUS_NOT_SUPPORTED : STATUS_UNSUCCESSFUL;
+    if (hr == DXGI_ERROR_UNSUPPORTED) return STATUS_NOT_SUPPORTED;
+    return IsRenderAdapterFailure(hr) ? STATUS_DEVICE_HARDWARE_ERROR : STATUS_UNSUCCESSFUL;
 }
 
 static NTSTATUS MeasureUnassignedAdapter(LUID& adapter, UINT& limit, RenderLimitProbe probe)
 {
     const NTSTATUS status = probe(adapter, limit);
-    if (status != STATUS_NOT_FOUND || SameAdapter(adapter, {})) return status;
-    TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DEVICE, "Measuring available render adapters after the selected GPU was removed");
+    const bool unavailable = status == STATUS_NOT_FOUND || status == STATUS_NOT_SUPPORTED || status == STATUS_DEVICE_HARDWARE_ERROR;
+    if (!unavailable || SameAdapter(adapter, {})) return status;
+    TraceEvents(TRACE_LEVEL_WARNING, TRACE_DEVICE, "Measuring available adapters after preferred GPU probe failed %!STATUS!", status);
     adapter = {};
     return probe(adapter, limit);
 }

@@ -286,6 +286,7 @@ int main() {
 #ifndef RUSTDESK_IDD_DISABLE_GPU_RECOVERY
                        display::test::CheckPeerRecovery,
 #endif
+                       display::test::CheckInitialGpuProbe, display::test::CheckGpuReselection,
                        display::test::CheckReleasedModeSubset, display::test::CheckIncompatibleRelease,
                        display::test::CheckInterruptedPublication, display::test::CheckReplacementProbe,
                        CheckDriverDevice, CheckProfileRollbackDuringReduction, display::test::CheckGpuRecovery}) check();

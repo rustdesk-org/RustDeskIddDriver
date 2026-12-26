@@ -173,6 +173,13 @@ struct RenderPreference {
     Monitor* monitors[IDD_MAX_CONNECTORS]{};
     struct Result { NTSTATUS status; bool changed = false; };
 
+    bool HasDifferentAssignment(LUID gpu) const {
+        const auto locks = LockAll();
+        for (const auto* monitor : monitors)
+            if (monitor && monitor->assigned && !SameAdapter(monitor->lastAdapter, gpu)) return true;
+        return false;
+    }
+
     Result Apply(LUID previous, LUID preferred, RenderLimitProbe probe) const {
         const bool automatic = SameAdapter(preferred, {});
         if (recheck) {
@@ -190,7 +197,6 @@ struct RenderPreference {
         if (!NT_SUCCESS(status) && (!automatic || !AllAssigned())) return {status};
         return Commit(previous, automatic, limit);
     }
-
 private:
     using Locks = std::array<std::unique_lock<std::mutex>, IDD_MAX_CONNECTORS>;
     Locks LockAll() const {
@@ -200,13 +206,11 @@ private:
             if (monitors[i]) locks[i] = std::unique_lock<std::mutex>(monitors[i]->renderLock);
         return locks;
     }
-
     bool AllAssigned() const {
         for (const auto* monitor : monitors)
             if (monitor && !monitor->assigned) return false;
         return true;
     }
-
     bool FailedOn(LUID gpu, bool consume) const {
         bool failed = false;
         for (auto* monitor : monitors) {
@@ -225,9 +229,7 @@ private:
             if (!FailedOn(gpu, true)) return STATUS_CANCELLED;
         }
         const HRESULT hr = recheck(gpu);
-        if (hr == DXGI_ERROR_NOT_FOUND || hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_DEVICE_REMOVED ||
-            hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR)
-            return STATUS_SUCCESS;
+        if (IsRenderAdapterFailure(hr)) return STATUS_SUCCESS;
         return SUCCEEDED(hr) ? STATUS_CANCELLED : STATUS_UNSUCCESSFUL;
     }
 
@@ -262,14 +264,13 @@ private:
 NTSTATUS Device::SetGpu(LUID luid, GpuCheck recheck)
 {
     if (!IDD_IS_FUNCTION_AVAILABLE(IddCxAdapterSetRenderAdapter)) return STATUS_NOT_SUPPORTED;
-    if (SameAdapter(luid, preferredGpu)) return STATUS_SUCCESS;
     RenderPreference preference{recheck};
     for (UINT i = 0; i < IDD_MAX_CONNECTORS; ++i)
         if (slots[i].handle) preference.monitors[i] = &GetMonitor(slots[i].handle);
+    if (SameAdapter(luid, preferredGpu) && (SameAdapter(luid, {}) || !preference.HasDifferentAssignment(luid))) return STATUS_SUCCESS;
     const auto result = preference.Apply(preferredGpu, luid, probeLimit);
     if (!NT_SUCCESS(result.status)) return result.status;
-    IDARG_IN_ADAPTERSETRENDERADAPTER input = {};
-    input.PreferredRenderAdapter = luid;
+    IDARG_IN_ADAPTERSETRENDERADAPTER input{luid};
     preferredGpu = luid;
     IddCxAdapterSetRenderAdapter(adapter, &input);
     if (result.changed && !recheck) modeWork->Enqueue();

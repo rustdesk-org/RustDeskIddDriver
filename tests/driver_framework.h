@@ -45,11 +45,12 @@ struct Framework {
     DriverContext driver{&directory};
     WDF_DRIVER_GLOBALS globals{reinterpret_cast<WDFDRIVER>(&driver)};
     WDFFUNC wdf[WdfFunctionTableNumEntries]{};
-    bool rejectArrival = false, preferredRemoved = false;
+    bool rejectArrival = false;
+    NTSTATUS preferredFailure = STATUS_SUCCESS;
     void (*onUpdate)(Monitor&) = nullptr;
     UINT busyGpu = 0;
     LUID preferredGpu{};
-    UINT automaticProbes = 0;
+    UINT automaticProbes = 0, preferenceRequests = 0;
     std::atomic<UINT> modeEnqueues{0};
     NTSTATUS (*onAutoProbe)(Framework&) = nullptr;
     std::shared_ptr<const Modes> arrivalModes;
@@ -138,7 +139,9 @@ inline Framework::Framework() {
     IddFunctions[IddCxAdapterInitAsyncTableIndex] = reinterpret_cast<PFN_IDD_CX>(Init);
     IddFunctions[IddCxAdapterSetRenderAdapterTableIndex] = reinterpret_cast<PFN_IDD_CX>(
         +[](PIDD_DRIVER_GLOBALS id, IDDCX_ADAPTER, const IDARG_IN_ADAPTERSETRENDERADAPTER* in) {
-            Get(id).preferredGpu = in->PreferredRenderAdapter;
+            auto& fx = Get(id);
+            ++fx.preferenceRequests;
+            fx.preferredGpu = in->PreferredRenderAdapter;
         });
     IddFunctions[IddCxMonitorCreateTableIndex] = reinterpret_cast<PFN_IDD_CX>(Create);
     IddFunctions[IddCxMonitorArrivalTableIndex] = reinterpret_cast<PFN_IDD_CX>(Arrive);
@@ -159,7 +162,7 @@ inline NTSTATUS TestRenderLimit(LUID gpu, UINT& limit) {
         }
     }
     if (gpu.LowPart && fx.busyGpu == gpu.LowPart) return STATUS_DEVICE_BUSY;
-    if (gpu.LowPart && fx.preferredRemoved) return STATUS_NOT_FOUND;
+    if (gpu.LowPart && !NT_SUCCESS(fx.preferredFailure)) return fx.preferredFailure;
     limit = gpu.LowPart ? gpu.LowPart : CommonLimit;
     return STATUS_SUCCESS;
 }
@@ -174,6 +177,51 @@ struct TestDevice : Device {
         return Control(IOCTL_IDD_SET_RENDER_ADAPTER, {&gpu, sizeof(gpu)}, out);
     }
 };
+
+inline void CheckInitialGpuProbe() {
+    const auto profile = WideProfile(0, false);
+    for (NTSTATUS status : {STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED, STATUS_DEVICE_HARDWARE_ERROR}) {
+        Framework fx;
+        TestDevice device(fx, WideLimit);
+        fx.preferredFailure = status;
+        assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+        assert(fx.automaticProbes == 1 && SameModes(*fx.arrivalModes, {profile.modes[1]}));
+        assert(fx.preferenceRequests == 1 && fx.preferredGpu.LowPart == WideLimit);
+        assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    }
+    for (NTSTATUS status : {STATUS_DEVICE_BUSY, STATUS_INSUFFICIENT_RESOURCES, STATUS_UNSUCCESSFUL}) {
+        Framework fx;
+        TestDevice device(fx, WideLimit);
+        fx.preferredFailure = status;
+        assert(profile.Send(device, IOCTL_IDD_APPLY_PROFILE) == status);
+        assert(!fx.automaticProbes && !fx.monitor.instance);
+    }
+    Framework fx;
+    TestDevice device(fx, WideLimit);
+    fx.preferredFailure = STATUS_NOT_SUPPORTED;
+    fx.onAutoProbe = [](Framework&) { return STATUS_DEVICE_BUSY; };
+    assert(profile.Send(device, IOCTL_IDD_APPLY_PROFILE) == STATUS_DEVICE_BUSY);
+    assert(fx.automaticProbes == 1 && !fx.monitor.instance);
+}
+
+inline void CheckGpuReselection() {
+    Framework fx;
+    TestDevice device(fx, WideLimit);
+    const auto first = WideProfile(0, false), second = WideProfile(1, false);
+    assert(NT_SUCCESS(first.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    assert(NT_SUCCESS(second.Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    assert(NT_SUCCESS(device.SelectGpu({WideLimit})) && fx.preferenceRequests == 1);
+    fx.secondMonitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_10_0, {CommonLimit});
+    assert(NT_SUCCESS(device.SelectGpu({WideLimit})) && fx.preferenceRequests == 2);
+    assert(fx.preferredGpu.LowPart == WideLimit && fx.secondMonitor.instance->QueryTargets().limit == CommonLimit);
+    fx.secondMonitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {WideLimit});
+    assert(NT_SUCCESS(device.SelectGpu({WideLimit})) && fx.preferenceRequests == 2);
+    assert(NT_SUCCESS(device.SelectGpu({})) && fx.preferenceRequests == 3);
+    assert(NT_SUCCESS(device.SelectGpu({})) && fx.preferenceRequests == 3);
+    assert(NT_SUCCESS(second.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+    assert(NT_SUCCESS(first.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
+}
 
 inline void CheckAdapterRemoval() {
     Framework fx;

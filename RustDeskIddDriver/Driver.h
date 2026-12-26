@@ -80,10 +80,10 @@ using Microsoft::IndirectDisp::SwapChainProcessor;
 using RenderLimitProbe = NTSTATUS (*)(LUID, UINT&);
 using GpuCheck = HRESULT (*)(LUID);
 HRESULT CheckRenderGpu(LUID gpu);
+bool IsRenderAdapterFailure(HRESULT hr);
 NTSTATUS ProbeRenderLimit(LUID preferred, UINT& limit);
 struct AdapterMeasurement {
-    HRESULT enumeration;
-    HRESULT status;
+    HRESULT enumeration, status;
     UINT dimension;
 };
 template<class Next> HRESULT CommonRenderLimit(const Next& next, UINT& limit)

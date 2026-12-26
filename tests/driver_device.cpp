@@ -147,7 +147,7 @@ void CheckWideOnlyRollback(bool busy) {
     assert(NT_SUCCESS(profile.Send(device, IOCTL_IDD_UPDATE_PROFILE_MODES)));
     fx.monitor.instance->ObserveRenderLevel(D3D_FEATURE_LEVEL_11_0, {16384});
     fx.busyGpu = busy ? 16384 : 0;
-    fx.preferredRemoved = !busy;
+    if (!busy) fx.preferredFailure = STATUS_NOT_FOUND;
     fx.rejectArrival = true;
     const NTSTATUS expected = busy ? STATUS_DEVICE_BUSY : STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     assert(replacement.Send(device, IOCTL_IDD_APPLY_PROFILE) == expected && !fx.monitor.instance);

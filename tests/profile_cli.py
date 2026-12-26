@@ -69,6 +69,16 @@ class DisplayProfileTests(unittest.TestCase):
                 self.assertIn("edid", result.stderr.lower())
                 self.assertIn("not supported", result.stderr.lower())
 
+    def test_generated_modes_include_60hz_switches(self):
+        created = self.command("profile", "init", self.profile, "1")
+        self.assertEqual(created.returncode, 0, created.stderr)
+        result = self.command("profile", "validate", self.profile)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        modes = result.stdout.splitlines()[1:]
+        self.assertEqual(modes[0], "1920x1080@60/1")
+        self.assertIn("2560x1440@60/1", modes)
+        self.assertIn("3840x2160@60/1", modes)
+
     def test_init_keeps_existing_identity(self):
         self.assertEqual(self.command("profile", "init", self.profile, "1").returncode, 0)
         original = self.profile.read_bytes()

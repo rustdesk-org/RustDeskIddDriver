@@ -209,7 +209,8 @@ void Create(const fs::path& path, UINT connector)
     text << "connector=" << connector << "\nid=" << guid
          << "\nenabled=1\nhdr=auto\ncursor=1\nmode=1920x1080@60\n"
          << "mode=1920x1080@60000/1001\nmode=1920x1080@240\n"
-         << "mode=2560x1440@120\nmode=2560x1440@144\nmode=3840x2160@120\n";
+         << "mode=2560x1440@60\nmode=2560x1440@120\nmode=2560x1440@144\n"
+         << "mode=3840x2160@60\nmode=3840x2160@120\n";
     const auto data = text.str();
     HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) throw std::system_error(GetLastError(), std::system_category(), "Create profile");

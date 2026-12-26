@@ -66,7 +66,11 @@ NTSTATUS Monitor::Assign(const IDARG_IN_SETSWAPCHAIN& args)
 #endif
     if (FAILED(hr)) return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
     auto worker = std::make_unique<SwapChainProcessor>(args, std::move(device), *this);
-    hr = StartMonitorPath([&] { return worker->Start(); }, [this] { return EnableCursor(); }, cursorStatus);
+    {
+        // A new worker can lose its chain before cursor setup even starts.
+        std::lock_guard<std::mutex> cursorGuard(cursorQueryLock);
+        hr = StartMonitorPath([&] { return worker->Start(); }, [this] { return EnableCursor(); }, cursorStatus);
+    }
     if (FAILED(hr)) {
         TraceEvents(TRACE_LEVEL_ERROR, TRACE_DRIVER, "Starting swap chain worker failed %!HRESULT!", hr);
         return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;

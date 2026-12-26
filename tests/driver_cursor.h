@@ -4,34 +4,39 @@
 
 namespace display::test {
 struct CursorChain : Framework {
+    enum class Exit { DuringSetup, DuringQuery, Unassign };
     static constexpr DWORD TimeoutMs = 3000;
-    Microsoft::WRL::Wrappers::Event surface, ready, querying, losing, deleted;
-    bool loseOnQuery = true;
+    Microsoft::WRL::Wrappers::Event surface, ready, cursorCall, losing, deleted;
+    Exit exitAt = Exit::DuringSetup;
     PFN_IDD_CX saved[IddFunctionTableNumEntries]{};
 
     static HRESULT Acquire(IDDCX_SWAPCHAIN handle) {
         auto& chain = *reinterpret_cast<CursorChain*>(handle);
         assert(SetEvent(chain.ready.Get()));
-        if (!chain.loseOnQuery) return E_PENDING;
-        assert(WaitForSingleObject(chain.querying.Get(), TimeoutMs) == WAIT_OBJECT_0);
+        if (chain.exitAt == Exit::Unassign) return E_PENDING;
+        assert(WaitForSingleObject(chain.cursorCall.Get(), TimeoutMs) == WAIT_OBJECT_0);
         assert(SetEvent(chain.losing.Get()));
         return DXGI_ERROR_ACCESS_LOST;
     }
 
+    void CheckCursorCall(Exit point) {
+        if (exitAt != point) return;
+        assert(SetEvent(cursorCall.Get()));
+        assert(WaitForSingleObject(losing.Get(), TimeoutMs) == WAIT_OBJECT_0);
+        // The worker must wait for this cursor callback before deleting the chain.
+        constexpr DWORD observationMs = 200;
+        assert(WaitForSingleObject(deleted.Get(), observationMs) == WAIT_TIMEOUT);
+    }
+
     template<class Cursor>
     static LONG NTAPI Query(PIDD_DRIVER_GLOBALS id, IDDCX_MONITOR, const IDARG_IN_QUERY_HWCURSOR*, Cursor* out) {
-        auto& chain = static_cast<CursorChain&>(Get(id));
-        assert(SetEvent(chain.querying.Get()));
-        assert(WaitForSingleObject(chain.losing.Get(), TimeoutMs) == WAIT_OBJECT_0);
-        // Keep the query in flight while the worker exits on its own.
-        constexpr DWORD observationMs = 200;
-        assert(WaitForSingleObject(chain.deleted.Get(), observationMs) == WAIT_TIMEOUT);
+        static_cast<CursorChain&>(Get(id)).CheckCursorCall(Exit::DuringQuery);
         *out = {};
         return S_OK;
     }
 
     CursorChain() {
-        for (auto event : {&surface, &ready, &querying, &losing, &deleted}) {
+        for (auto event : {&surface, &ready, &cursorCall, &losing, &deleted}) {
             event->Attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
             assert(event->IsValid());
         }
@@ -44,7 +49,8 @@ struct CursorChain : Framework {
                 return in->pDevice ? S_OK : E_INVALIDARG;
             });
         IddFunctions[IddCxMonitorSetupHardwareCursorTableIndex] = reinterpret_cast<PFN_IDD_CX>(
-            +[](PIDD_DRIVER_GLOBALS, IDDCX_MONITOR, const IDARG_IN_SETUP_HWCURSOR* in) {
+            +[](PIDD_DRIVER_GLOBALS id, IDDCX_MONITOR, const IDARG_IN_SETUP_HWCURSOR* in) {
+                static_cast<CursorChain&>(Get(id)).CheckCursorCall(Exit::DuringSetup);
                 return in->hNewCursorDataAvailable ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
             });
 #if IDDCX_VERSION_MINOR >= 10
@@ -83,21 +89,23 @@ inline void CheckCursorTeardown() {
     CtlCursorState state{};
     OutputBuffer out{reinterpret_cast<BYTE*>(&state), sizeof(state)};
     const auto read = [&] { return device.Control(IOCTL_IDD_QUERY_CURSOR, {&query, sizeof(query)}, out); };
-    assert(NT_SUCCESS(monitor.Assign(input)));
-    assert(WaitForSingleObject(chain.ready.Get(), chain.TimeoutMs) == WAIT_OBJECT_0);
-    assert(NT_SUCCESS(read()) && out.used == sizeof(state));
-    assert(WaitForSingleObject(chain.deleted.Get(), chain.TimeoutMs) == WAIT_OBJECT_0);
-    assert(read() == STATUS_DEVICE_NOT_READY);
-    monitor.Unassign();
-
-    // An explicit unassign joins a running worker while holding pathLock.
-    chain.loseOnQuery = false;
-    assert(ResetEvent(chain.ready.Get()) && ResetEvent(chain.deleted.Get()));
-    assert(NT_SUCCESS(monitor.Assign(input)));
-    assert(WaitForSingleObject(chain.ready.Get(), chain.TimeoutMs) == WAIT_OBJECT_0);
-    monitor.Unassign();
-    assert(WaitForSingleObject(chain.deleted.Get(), 0) == WAIT_OBJECT_0);
-    assert(read() == STATUS_DEVICE_NOT_READY);
+    using Exit = CursorChain::Exit;
+    for (auto point : {Exit::DuringSetup, Exit::DuringQuery, Exit::Unassign}) {
+        chain.exitAt = point;
+        assert(NT_SUCCESS(monitor.Assign(input)));
+        assert(WaitForSingleObject(chain.ready.Get(), chain.TimeoutMs) == WAIT_OBJECT_0);
+        if (point == Exit::DuringQuery) assert(NT_SUCCESS(read()) && out.used == sizeof(state));
+        if (point != Exit::Unassign) {
+            assert(WaitForSingleObject(chain.deleted.Get(), chain.TimeoutMs) == WAIT_OBJECT_0);
+            assert(read() == STATUS_DEVICE_NOT_READY);
+        }
+        // Unassign joins the worker under pathLock before the next assignment.
+        monitor.Unassign();
+        assert(WaitForSingleObject(chain.deleted.Get(), 0) == WAIT_OBJECT_0);
+        assert(read() == STATUS_DEVICE_NOT_READY);
+        for (auto event : {&chain.ready, &chain.cursorCall, &chain.losing, &chain.deleted})
+            assert(ResetEvent(event->Get()));
+    }
     assert(NT_SUCCESS(profile.Disabled().Send(device, IOCTL_IDD_APPLY_PROFILE)));
 }
 } // namespace display::test

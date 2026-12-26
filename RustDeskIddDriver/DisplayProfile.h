@@ -133,6 +133,9 @@ typedef struct {
 } CtlDisplayTarget;
 
 // A named color query returns this header followed by the optional gamma bytes.
+// Generation can repeat after replacement or rollback. Cache color data per open
+// adapter handle, connector, ContainerId and Arrival. Check QUERY_CONNECTOR before
+// and after QUERY_COLOR and discard the result unless ContainerId and Arrival match.
 typedef struct {
     CtlColorState Color;
     UINT64 Generation; // Changes when the effective color state or swap chain changes.

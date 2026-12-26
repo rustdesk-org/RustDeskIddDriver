@@ -18,7 +18,11 @@ typedef struct {
     GUID AttachmentId;
     WCHAR AdapterId[MAX_DEVICE_ID_LEN];
 } SessionMonitor;
-BOOL PlugInProfile(UINT connector, const wchar_t* adapter, SessionMonitor* added);
+typedef struct {
+    const WCHAR* requested; // Explicit selection or an existing session.
+    WCHAR* created; // Check after automatic selection so startup can still wait for an interface.
+} AdapterSelection;
+BOOL PlugInProfile(UINT connector, AdapterSelection adapter, SessionMonitor* added);
 DWORD DisconnectProfile(const SessionMonitor* monitor);
 
 /**

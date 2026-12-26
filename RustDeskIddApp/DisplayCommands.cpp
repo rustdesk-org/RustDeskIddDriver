@@ -198,8 +198,16 @@ void ModeCommand(const wchar_t* path, const wchar_t* adapter)
         std::cout << width << "x" << height << "@" << hz << "\n";
 }
 
-profiles::File InteractiveProfile(const std::wstring& adapter, UINT connector)
+profiles::File InteractiveProfile(const std::wstring& adapter, UINT connector, WCHAR* created)
 {
+    if (created && CompareStringOrdinal(created, -1, adapter.c_str(), -1, TRUE) != CSTR_EQUAL) {
+        DEVINST node;
+        const CONFIGRET status = CM_Locate_DevNodeW(&node, created, CM_LOCATE_DEVNODE_NORMAL);
+        if (status == CR_SUCCESS) throw std::runtime_error("Only a different adapter is ready. If 'adapter list' shows "
+            "both adapters, select the new one in another window with --adapter INSTANCE_ID.");
+        if (status != CR_NO_SUCH_DEVNODE)
+            throw std::runtime_error("Cannot check the new adapter (CONFIGRET " + std::to_string(status) + ")");
+    }
     PWSTR raw{};
     const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw);
     std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(raw, CoTaskMemFree);
@@ -213,19 +221,18 @@ profiles::File InteractiveProfile(const std::wstring& adapter, UINT connector)
     if (!(file.header.Flags & IDD_PROFILE_ENABLED)) throw std::runtime_error("Profile is disabled");
     return file;
 }
-
 } // namespace
 
-extern "C" BOOL PlugInProfile(UINT connector, const wchar_t* adapter, SessionMonitor* added)
+extern "C" BOOL PlugInProfile(UINT connector, AdapterSelection adapter, SessionMonitor* added)
 {
     try {
         SessionMonitor monitor{};
         const HRESULT hr = CoCreateGuid(&monitor.AttachmentId);
         if (FAILED(hr)) throw std::system_error(hr, std::system_category(), "Create attachment ID");
         profiles::File file;
-        commands::WithAdapter(adapter, true, [&](HANDLE device, const std::wstring& id) {
+        commands::WithAdapter(adapter.requested, true, [&](HANDLE device, const std::wstring& id) {
             if (!monitor.AdapterId[0]) {
-                file = InteractiveProfile(id, connector);
+                file = InteractiveProfile(id, connector, adapter.created);
                 monitor.Display = {connector, file.header.ContainerId};
                 wcscpy_s(monitor.AdapterId, id.c_str());
             }

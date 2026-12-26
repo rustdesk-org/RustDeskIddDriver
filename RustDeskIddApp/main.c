@@ -81,7 +81,7 @@ static UINT ReadConnector(void)
     return IDD_MAX_CONNECTORS;
 }
 
-static void AddSessionMonitor(MonitorSession* session, BOOL selectConnector, const wchar_t* adapter)
+static void AddSessionMonitor(MonitorSession* session, BOOL selectConnector, AdapterSelection adapter)
 {
     UINT connector = 0;
     const SessionMonitor* previous = NULL;
@@ -103,8 +103,7 @@ static void AddSessionMonitor(MonitorSession* session, BOOL selectConnector, con
     }
     printf("Plug in monitor on connector %u\n", connector);
     SessionMonitor added;
-    const wchar_t* instance = session->count ? session->monitors[0].AdapterId : adapter;
-    if (PlugInProfile(connector, instance, &added)) {
+    if (PlugInProfile(connector, adapter, &added)) {
         RecordSessionMonitor(session, previous, added);
         printf("Plug in monitor done\n");
     }
@@ -233,8 +232,12 @@ int __cdecl wmain(int argc, wchar_t* argv[])
             break;
         case 'a':
         case 'A':
-            AddSessionMonitor(&session, key == 'A', adapter);
+        {
+            const wchar_t* requested = session.count ? session.monitors[0].AdapterId : adapter;
+            const AdapterSelection selection = {requested, !requested && device.handle ? device.instanceId : NULL};
+            AddSessionMonitor(&session, key == 'A', selection);
             break;
+        }
         case 'b':
         {
             const SessionMonitor* last = &session.monitors[session.count - 1];

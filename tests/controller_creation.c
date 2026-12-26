@@ -144,11 +144,35 @@ static int NextMenuKey(void)
     return *menu.keys++;
 }
 
-static BOOL AddTestMonitor(const WCHAR* adapter, SessionMonitor* added)
+static BOOL CreateMenuDevice(SW_DEVICE_LIFETIME mode, SoftwareDevice* device)
 {
-    assert(adapter && wcscmp(adapter, L"adapter-B") == 0);
+    menu.deviceKey = mode == SWDeviceLifetimeHandle ? 'c' : 'C';
+    device->handle = (HSWDEVICE)&menu;
+    wcscpy_s(device->instanceId, ARRAYSIZE(device->instanceId), L"adapter-A");
+    return TRUE;
+}
+
+static BOOL CloseMenuDevice(SoftwareDevice* device)
+{
+    menu.deviceKey = 'd';
+    device->handle = NULL;
+    return TRUE;
+}
+
+void CheckProfileStartup(AdapterSelection adapter);
+
+static BOOL AddTestMonitor(AdapterSelection adapter, SessionMonitor* added)
+{
+    if (menu.deviceKey == 'c' || menu.deviceKey == 'C') {
+        assert(!adapter.requested && adapter.created && wcscmp(adapter.created, L"adapter-A") == 0);
+        CheckProfileStartup(adapter);
+    } else {
+        assert(!adapter.created);
+        if (menu.deviceKey == 'd') assert(!adapter.requested);
+        else assert(adapter.requested && wcscmp(adapter.requested, L"adapter-B") == 0);
+    }
     *added = (SessionMonitor){0};
-    wcscpy_s(added->AdapterId, ARRAYSIZE(added->AdapterId), adapter);
+    wcscpy_s(added->AdapterId, ARRAYSIZE(added->AdapterId), adapter.created ? adapter.created : L"adapter-B");
     ++menu.monitors;
     return TRUE;
 }
@@ -167,9 +191,9 @@ static void CheckMenuWarning(const char* message)
 #define fputs(message, stream) CheckMenuWarning(message)
 #define InstallUpdate(...) (menu.deviceKey = 'i', TRUE)
 #define Uninstall(...) (menu.deviceKey = 'u', TRUE)
-#define DeviceCreateWithLifetime(mode, device) (menu.deviceKey = *(mode) == SWDeviceLifetimeHandle ? 'c' : 'C', TRUE)
-#define DeviceClose(device) (menu.deviceKey = 'd', TRUE)
-#define SwDeviceClose(...) assert(0)
+#define DeviceCreateWithLifetime(mode, device) CreateMenuDevice(*(mode), device)
+#define DeviceClose CloseMenuDevice
+#define SwDeviceClose(handle) assert((handle) == (HSWDEVICE)&menu)
 #define RunDisplayCommand(...) (assert(0), EXIT_FAILURE)
 #define PlugInProfile(connector, adapter, added) AddTestMonitor(adapter, added)
 #define DisconnectProfile(...) (assert(0), ERROR_INVALID_FUNCTION)
@@ -204,6 +228,15 @@ static void CheckMenuSelection(char key)
     assert(menu.deviceKey == key && !menu.warnings && !*menu.keys);
 }
 
+static void CheckMenuStartup(char create)
+{
+    WCHAR* args[] = {L"RustDeskIddApp.exe"};
+    const char keys[] = {create, 'a', 'd', 'a', 'q', '\0'};
+    menu = (struct MenuTest){keys};
+    assert(RunTestMenu(ARRAYSIZE(args), args) == EXIT_SUCCESS);
+    assert(menu.monitors == 2 && menu.deviceKey == 'd' && !*menu.keys);
+}
+
 void CheckControllerCreation(void)
 {
     CheckMenuSelection('c');
@@ -211,6 +244,8 @@ void CheckControllerCreation(void)
     CheckMenuSelection('d');
     CheckMenuSelection('i');
     CheckMenuSelection('u');
+    CheckMenuStartup('c');
+    CheckMenuStartup('C');
     CheckCreation(Completed);
     CheckCreation(CallbackFailed);
     CheckCreation(CreateFailed);
